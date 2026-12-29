@@ -32,6 +32,39 @@ const VAST = 'https://console.vast.ai/api/v0'
 const VAST_V1 = 'https://console.vast.ai/api/v1'
 
 const argv = process.argv.slice(2)
+if (argv.includes('--help') || argv.includes('-h')) {
+  console.log(`Usage: node scripts/bench-cloud.mjs [options]
+
+Rent the cheapest suitable multi-GPU box, run benchmark-tp.mjs, and destroy it.
+
+Cost-safety flags:
+  --dry-run             Price matching offers and print the plan; rent nothing (no key needed)
+  --max-price <$/hr>    Hard ceiling in $/hr for the whole machine (default: 12)
+  --max-minutes <min>   Wall-clock budget before the instance is destroyed (default: 90)
+  --yes                 Required to actually rent an instance
+
+Options:
+  --gpu <name>          Exact GPU filter (e.g. "A100 SXM4")
+  --min-vram <gb>       Minimum VRAM per GPU in GB (default: 40)
+  --gpus <n>            Number of GPUs (default: 8)
+  --model <id>          Model ID (default: Qwen/Qwen3-30B-A3B)
+  --precision <p>       Precision (default: fp8)
+  --tp <list>           Comma-separated TP sizes (default: 1,2,4,8)
+  --conc <list>         Comma-separated concurrency levels (default: 1,8,32,64,128,256)
+  --prompts <n>         Requests per cell (default: 200)
+  --run-minutes <min>   Sweep timeout on the box in minutes (default: 20)
+  --health-minutes <m>  Health-wait timeout in minutes (default: derived from run-minutes)
+  --disk <gb>           Disk size in GB (default: 120)
+  --model-gb <gb>       Estimated model weight size in GB (default: 61)
+  --image-gb <gb>       Estimated container image size in GB (default: 10)
+  --image <ref>         Container image (default: vllm/vllm-openai:latest)
+  --ref <git-ref>       Git ref to check out on the box (default: main)
+  --repo <url>          Git repository URL
+  --avoid <hosts>       Comma-separated host IDs to exclude
+  --submitter <name>    Attribution label (default: $BENCH_SUBMITTER)
+  -h, --help            Show this help message and exit`)
+  process.exit(0)
+}
 const flag = (n, d = null) => {
   const i = argv.indexOf(`--${n}`)
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : d

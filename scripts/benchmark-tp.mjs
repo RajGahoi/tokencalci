@@ -37,6 +37,26 @@ const OUT_DIR = join(ROOT, 'data', 'benchmarks')
 
 // ---- arguments ---------------------------------------------------------------
 const argv = process.argv.slice(2)
+if (argv.includes('--help') || argv.includes('-h')) {
+  console.log(`Usage: node scripts/benchmark-tp.mjs [options]
+
+Run the tensor-parallelism x concurrency throughput sweep and save results to data/benchmarks/.
+
+Options:
+  --model <id>          Model ID (default: Qwen/Qwen3-30B-A3B)
+  --precision <p>       Precision (default: fp8)
+  --tp <list>           Comma-separated TP sizes (default: 1,2,4,8)
+  --conc <list>         Comma-separated concurrency levels (default: 1,8,32,64,128,256)
+  --input <tokens>      Prompt length in tokens (default: 512)
+  --output <tokens>     Generation length in tokens (default: 512)
+  --prompts <n>         Requests per cell (default: 200)
+  --health-minutes <m>  Minutes to wait for server health (default: 45)
+  --port <n>            Local vLLM server port (default: 8765)
+  --warmup <n>          Warmup requests per cell (default: 20)
+  --dry-run             Validate the sweep plan without starting GPUs
+  -h, --help            Show this help message and exit`)
+  process.exit(0)
+}
 const flag = (name, fallback = null) => {
   const i = argv.indexOf(`--${name}`)
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : fallback

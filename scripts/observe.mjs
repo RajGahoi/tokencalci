@@ -37,6 +37,17 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const OBS = join(ROOT, 'data', 'observations')
 
 const argv = process.argv.slice(2)
+if (argv.includes('--help') || argv.includes('-h')) {
+  console.log(`Usage: node scripts/observe.mjs [options]
+
+Record live token and GPU price changes to data/observations/<source>/YYYY-MM.jsonl.
+
+Options:
+  --source <name>   Check only one source (e.g. gpu, prices, openrouter)
+  --dry-run         Print observations without writing files
+  -h, --help        Show this help message and exit`)
+  process.exit(0)
+}
 const dryRun = argv.includes('--dry-run')
 const si = argv.indexOf('--source')
 const only = si >= 0 ? argv[si + 1] : null

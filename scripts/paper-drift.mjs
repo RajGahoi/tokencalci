@@ -28,6 +28,18 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const GOLDEN = join(ROOT, 'test', 'golden', 'paper-figures.txt')
 
 const argv = process.argv.slice(2)
+if (argv.includes('--help') || argv.includes('-h')) {
+  console.log(`Usage: node scripts/paper-drift.mjs [options]
+
+Compare published paper figures against live price feeds without modifying pinned data.
+
+Options:
+  --json               Print machine-readable JSON report
+  --out <prefix>       Write both <prefix>.txt and <prefix>.json from one run
+  --threshold <pct>    Drift threshold percentage (default: 5)
+  -h, --help           Show this help message and exit`)
+  process.exit(0)
+}
 const asJson = argv.includes('--json')
 const ti = argv.indexOf('--threshold')
 const THRESHOLD = ti >= 0 ? Number(argv[ti + 1]) : 5   // percent
