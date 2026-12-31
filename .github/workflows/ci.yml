@@ -58,18 +58,22 @@ jobs:
     name: the container builds and serves
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The image runs the test suite as part of its build, so this also proves the
       # suite passes on a clean machine with only the lockfile to go on.
       - name: Build the image
-        run: docker build -t tokencalci:ci .
+        run: docker build -t plimsoll:ci .
 
       # A container that builds but serves a broken route table is the failure this
       # repository has already met once. Start it and ask it a real question.
+      #
+      # EXACTLY the command docs/deployment.md publishes: the port exposed with
+      # nothing in front of it, and no environment beyond what the image sets. Adding
+      # a -e here would test a configuration nobody runs.
       - name: Start it and check a route
         run: |
-          docker run -d --name tokencalci -p 3001:3001 tokencalci:ci
+          docker run -d --name plimsoll -p 3001:3001 plimsoll:ci
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:3001/api/health >/dev/null; then
               echo "healthy after ${i}s"
@@ -79,19 +83,85 @@ jobs:
             sleep 1
           done
           echo "::error::container never became healthy"
-          docker logs tokencalci
+          docker logs plimsoll
           exit 1
+
+      # The image shipped without data/, so this route answered 500 with the
+      # container's absolute path in the body and the two measurements this project
+      # spent $7.86 to obtain were unreachable in the published image (#101). The
+      # suite cannot catch that: it runs in the build stage, where the whole
+      # repository is present. Only the running container can.
+      - name: The measurements are reachable in the image
+        run: |
+          body=$(curl -sf http://127.0.0.1:3001/api/benchmarks) || {
+            echo "::error::/api/benchmarks did not answer 200 in the image"
+            docker logs plimsoll
+            exit 1
+          }
+          runs=$(printf '%s' "$body" | grep -o '"filename"' | wc -l)
+          echo "benchmark runs served by the image: $runs"
+          if [ "$runs" -lt 2 ]; then
+            echo "::error::the image ships without the measurements it is meant to serve"
+            exit 1
+          fi
+          if ! curl -sf http://127.0.0.1:3001/schema/measurement.schema.json > /dev/null; then
+            echo "::error::the schema every measurement file cites as its \$id is absent from the image"
+            exit 1
+          fi
+
+      # ATTACK IT. The headline finding of #101 was that the 240/minute ceiling —
+      # published as this project's security posture — did not engage at all against a
+      # rotating x-forwarded-for, because the limiter keyed on a header the caller
+      # writes. The fix is a default (TRUST_PROXY=0, pinned in the Dockerfile), and a
+      # default is only true of the thing that actually runs, so it is proved here
+      # rather than in a unit test that supplies its own environment.
+      #
+      # Deliberately not an exact count: the readiness probe and the image's own
+      # HEALTHCHECK also spend from this window. Before the fix this produced zero
+      # 429s out of 260; the assertion that distinguishes the two is "the ceiling
+      # engages at all", and a fixed header is attacked alongside it so a ceiling that
+      # refused everything indiscriminately could not pass either.
+      - name: A rotating X-Forwarded-For does not buy a fresh rate-limit counter
+        run: |
+          refused=0
+          served=0
+          for i in $(seq 1 260); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              -H "X-Forwarded-For: 203.0.113.$((i % 250))" \
+              http://127.0.0.1:3001/api/sources)
+            if [ "$code" = "429" ]; then
+              refused=$((refused + 1))
+            elif [ "$code" = "200" ]; then
+              served=$((served + 1))
+            fi
+          done
+          echo "rotating x-forwarded-for over 260 requests: $served served, $refused refused"
+          if [ "$refused" -eq 0 ]; then
+            echo "::error::the /api ceiling never engaged — the caller's header is still the key"
+            docker logs plimsoll
+            exit 1
+          fi
+          if [ "$served" -eq 0 ]; then
+            echo "::error::the ceiling refused every request, which is the opposite failure"
+            docker logs plimsoll
+            exit 1
+          fi
+          if ! docker logs plimsoll 2>&1 | grep -q 'trust proxy: 0'; then
+            echo "::error::the image did not start with trust proxy: 0"
+            docker logs plimsoll
+            exit 1
+          fi
 
       - name: Stop
         if: always()
-        run: docker rm -f tokencalci || true
+        run: docker rm -f plimsoll || true
 
   submissions:
     name: submitted benchmarks are valid
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -176,3 +246,152 @@ jobs:
             if (live < 20) throw new Error('fallback resolves only ' + live + ' models');
             console.log('fallback resolves', live, 'of', hw.MODELS.length, 'models');
           "
+
+  # Three things a pull request can cost this repository permanently, none of which
+  # any other job here notices. All three are advisory-shaped failures: they tell you
+  # what to do, and an intentional case is a one-line allowlist entry.
+  #
+  # Added after a merged PR put an 876 KB font into history unexamined. It was the
+  # right call — server-side card rendering needs an embedded font, containers have
+  # no system fonts, and the contributor correctly included the SIL licence — but
+  # nothing made it a decision. Repository weight is paid by every clone forever.
+  # The only job that OPENS the page rather than serving it.
+  #
+  # Its own job, not part of the version matrix, for two reasons: it tests the
+  # BROWSER so running it on three Node versions proves nothing extra, and the CDP
+  # driver needs a global WebSocket, which Node 20 — the floor declared in
+  # package.json engines — does not have.
+  #
+  # This is the check that would have caught the blank page. Everything else in
+  # this file passed while the site served an empty <div id="root">.
+  browser:
+    name: the app runs in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Confirm Chrome is present before trusting a pass
+        run: |
+          # The suite skips when Chrome is missing, and a skipped browser test that
+          # reports success is exactly the kind of false green this job exists to
+          # stop. Fail here instead, where the message is obvious.
+          which google-chrome-stable || which google-chrome || which chromium-browser \
+            || { echo "::error::No Chrome on this runner; the browser suite cannot run."; exit 1; }
+      - name: Build, serve, and drive the real page
+        run: |
+          set -o pipefail
+          npm run test:browser 2>&1 | tee /tmp/browser.log
+          # Assert what RAN, not the absence of a complaint. page-renders.test.js
+          # skips at the DESCRIBE level, and node:test reports a describe-level skip
+          # as `tests 0 / skipped 0`, exit 0 — so the old `skipped [1-9]` grep matched
+          # nothing and this job went green on zero assertions. That is the false
+          # green the Chrome step above exists to stop, in the one check that actually
+          # executes the frontend. `awk` rather than `grep -E '^. pass'` because the
+          # summary line begins with a multi-byte `ℹ` whose match depends on the
+          # runner's locale; splitting on whitespace does not care how wide a byte is.
+          #
+          # The pattern describes the whole summary line — three fields, the second
+          # literally `pass`, the third all digits — rather than reaching backwards
+          # from the end. `$(NF-1) == "pass"` was unsafe: on a blank line NF is 0, so
+          # it evaluates $-1, and gawk makes that fatal. It did, on the first line of
+          # browser.log: `fatal: attempt to access field -1`, exit 2, with every one
+          # of the six browser tests having passed just above it. A guard against a
+          # false green that instead fails a genuine green is the same defect pointed
+          # the other way. It was also too loose — it matched any result line whose
+          # test title ended in `pass <digit>` — which is harmless only because the
+          # real summary comes last and overwrites it.
+          PASSED=$(awk 'NF == 3 && $2 == "pass" && $3 ~ /^[0-9]+$/ { n = $3 } END { print n + 0 }' /tmp/browser.log)
+          if [ "$PASSED" -lt 1 ]; then
+            echo "::error::The browser suite executed $PASSED tests. A browser suite that did not run is not a passing one."
+            exit 1
+          fi
+          echo "The browser suite executed $PASSED tests."
+          if grep -qE '^. skipped [1-9]' /tmp/browser.log; then
+            echo "::error::The browser suite skipped a test. A skipped browser test is not a passing one."
+            exit 1
+          fi
+
+  gate:
+    name: a PR does not quietly cost the repo
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: No large files added without a decision
+        run: |
+          set -u
+          BASE="origin/${{ github.base_ref }}"
+          LIMIT=262144   # 256 KB
+
+          # An allowlist, so a deliberate binary is a visible one-line change rather
+          # than a reason to delete this check.
+          # The 20-second README walkthrough requested by issue #53.
+          ALLOW='server/fonts/Inter-Variable.ttf|client/public/og.png|docs/.*\.pdf|docs/figures/demo\.gif'
+
+          big=''
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            echo "$f" | grep -qE "^($ALLOW)$" && continue
+            [ -f "$f" ] || continue
+            sz=$(wc -c < "$f")
+            [ "$sz" -gt "$LIMIT" ] && big="$big  $((sz/1024))KB  $f"$'\n'
+          done <<< "$(git diff --name-only --diff-filter=A "$BASE"...HEAD)"
+
+          if [ -n "$big" ]; then
+            echo "::error::This PR adds files over $((LIMIT/1024))KB:"
+            printf '%s' "$big"
+            echo "Git keeps them forever, in every clone, even if a later commit deletes them."
+            echo "If it is genuinely needed, add it to ALLOW in this job and say why in the PR."
+            exit 1
+          fi
+          echo "No oversized additions."
+
+      - name: Tests must not go down
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+      - run: npm ci
+      - name: Count tests on this branch and on the base
+        run: |
+          set -u
+          count() { npm test 2>&1 | sed -n 's/^.*ℹ tests \([0-9]*\).*$/\1/p' | tail -1; }
+
+          head_n=$(count)
+          git stash -u -q || true
+          git checkout -q "origin/${{ github.base_ref }}"
+          npm ci --silent
+          base_n=$(count)
+          git checkout -q -
+
+          echo "base=$base_n  head=$head_n"
+          if [ -z "$head_n" ] || [ -z "$base_n" ]; then
+            echo "::warning::Could not read a test count; skipping the comparison."
+            exit 0
+          fi
+          # Deleting a failing test is the quietest way a project stops being
+          # trustworthy, and every other check here goes green when it happens.
+          if [ "$head_n" -lt "$base_n" ]; then
+            echo "::error::Test count dropped from $base_n to $head_n."
+            echo "Removing a test is sometimes right. It is never silent — say which and why in the PR."
+            exit 1
+          fi
+          echo "Tests: $base_n -> $head_n."
+
+      - name: Flag changes a human must read
+        run: |
+          set -u
+          BASE="origin/${{ github.base_ref }}"
+          sensitive=$(git diff --name-only "$BASE"...HEAD | grep -E '^\.github/workflows/|^Dockerfile|^render\.yaml|^\.github/dependabot\.yml' || true)
+          if [ -n "$sensitive" ]; then
+            echo "::warning::This PR changes build or deploy configuration — review these by hand:"
+            echo "$sensitive"
+          else
+            echo "No build or deploy configuration touched."
+          fi

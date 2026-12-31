@@ -6,19 +6,37 @@
 // so a constant cannot change without this file changing with it.
 //
 // Run: npm run docs:methodology
+//
+// An optional argument redirects the output: `node scripts/make-methodology.mjs
+// /tmp/x.md` emits there and leaves the committed document untouched. That exists so
+// a caller can see what the generator produces without overwriting the file other
+// readers are holding — the staleness check in test/doc-drift.test.js runs beside
+// three suites that read METHODOLOGY.md, and rewriting it in place raced them.
 
 import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 
 import { MODELS, KV_ARCH } from '../client/src/hwdata.js'
+
 import { VRAM_ASSUMPTIONS, PREFILL_SPEEDUP, PER_STREAM_DECODE, WORKLOAD_SHAPES } from '../client/src/hwcalc.js'
 import { PRECISION_SPEEDUP, THROUGHPUT_META, BENCHMARKS, BENCHMARK_SOURCES } from '../client/src/throughput.js'
 import { sources } from '../server/api.js'
+// The grade table is generated from the vocabulary itself. It used to be hardcoded
+// here, and drifted: it still described `measured` as "retrieved from a dated feed"
+// after that definition had moved to `observed`.
+import { CONFIDENCE_META } from '../client/src/sources.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const J = (p) => JSON.parse(readFileSync(join(ROOT, p), 'utf8'))
+
+// Count GRADES, not table rows. `Object.keys(KV_ARCH).length` was 17 and got
+// reported as "published for 17 of 55" — but two of those rows (DeepSeek V3,
+// DeepSeek R1) carry `basis: 'estimate'`, hand-entered rather than read off a
+// model card. The document asserts it "cannot drift from the code it describes",
+// and this was a drift that overstated the project's own evidence.
+const KV_PUBLISHED = Object.values(KV_ARCH).filter((a) => (a.basis ?? 'published') === 'published').length
 
 const s = sources()
 const layers = s.layers || []
@@ -29,39 +47,46 @@ const history = J('server/price-history.json')
 
 const counts = layers.reduce((a, l) => { const g = l.grade || l.confidence; a[g] = (a[g] || 0) + 1; return a }, {})
 const pct = (n, d) => Math.round((n / d) * 100)
-const esc = (x) => String(x ?? '').replace(/\|/g, '\\|').replace(/\n+/g, ' ')
+// Backslash FIRST, then the pipe. Escaping `|` without escaping `\` means an input
+// containing `\|` becomes `\\|` — a literal backslash followed by an unescaped pipe,
+// which breaks the markdown table it was supposed to protect. CodeQL calls this
+// incomplete sanitisation and it is right; the inputs here are our own source files,
+// so it has never fired, which is exactly how this sort of thing survives.
+const esc = (x) => String(x ?? '')
+  .replace(/\\/g, '\\\\')
+  .replace(/\|/g, '\\|')
+  .replace(/\n+/g, ' ')
 
 const doc = `# Methodology
 
-How every number in tokencalci is produced, where it comes from, and how far it can
+How every number in plimsoll is produced, where it comes from, and how far it can
 be trusted. This is generated from the running model by \`npm run docs:methodology\`,
 so it cannot drift from the code it describes.
 
-Companion to the paper, [*From Free Weights to Reliable Tokens*](https://doi.org/10.5281/zenodo.24516238),
+Companion to the paper, [*From Free Weights to Reliable Tokens*](https://doi.org/10.5281/zenodo.24516237),
 whose appendices A and B cover the same ground in argument form.
 
 ---
 
 ## 1. The confidence scale
 
-Every input carries one of four grades. The grade is not decoration: it is the
-difference between a figure you can cite and one you can only consider.
+Every input carries one of ${Object.keys(CONFIDENCE_META).length} grades. The grade records **where a number came
+from**, not how much to trust it — a feed reading can be more reliable than a noisy
+single experiment. It is not decoration: it is the difference between a figure you
+can cite and one you can only consider.
 
 | Grade | Meaning | Count |
 |---|---|---|
-| \`measured\` | Retrieved from a dated feed; the exact record can be cited | ${counts.measured ?? 0} |
-| \`derived\` | Computed from a dated feed; the method is published here | ${counts.derived ?? 0} |
-| \`published\` | A figure from a named third party, not machine-retrieved | ${counts.published ?? 0} |
-| \`estimate\` | Author's judgement; the weakest class, flagged wherever it appears | ${counts.estimate ?? 0} |
+${Object.entries(CONFIDENCE_META).map(([id, m]) => `| \`${id}\` | ${esc(m.note)} | ${counts[id] ?? 0} |`).join('\n')}
 
 ${s.rule ? `**The rule enforced throughout.** ${esc(s.rule)}\n` : ''}
-**${counts.estimate ?? 0} of ${layers.length} layers is an \`estimate\`.** Anything resting on it should be
+**${counts.estimate ?? 0} of ${layers.length} layers ${(counts.estimate ?? 0) === 1 ? 'is an' : 'are'} \`estimate\`${(counts.estimate ?? 0) === 1 ? '' : 's'}.** Anything resting on ${(counts.estimate ?? 0) === 1 ? 'it' : 'them'} should be
 read as directional. The live machine-readable form of this table is at
-[\`GET /api/sources\`](https://tokencalci.onrender.com/api/sources).
+[\`GET /api/sources\`](https://plimsoll.onrender.com/api/sources).
 
 ---
 
-## 2. The fourteen data layers
+## 2. The ${layers.length} data layers
 
 | # | Layer | Source | Grade | Refresh | Principal limitation |
 |---|---|---|---|---|---|
@@ -71,7 +96,7 @@ ${layers.map((l, i) => `| ${i + 1} | ${esc(l.layer)} | ${esc(l.source)} | \`${l.
 
 Things the tool does **not** know, stated so nobody infers them:
 
-${(s.knownGaps || []).map((g) => `- ${esc(g)}`).join('\n')}
+${(s.knownGaps || []).map((g) => `- **${esc(g.gap)}** — ${esc(g.detail)}`).join('\n')}
 
 ---
 
@@ -120,8 +145,8 @@ tool will not.
 
 ### 4.2 KV-cache architecture
 
-Attention parameters are \`published\` for **${Object.keys(KV_ARCH).length} of ${MODELS.length}** catalogue models and
-estimated for the rest. Because KV now drives fleet size directly, an error here is
+Attention parameters are \`published\` for **${KV_PUBLISHED} of ${MODELS.length}** catalogue models and
+estimated for the remaining ${MODELS.length - KV_PUBLISHED}. Because KV now drives fleet size directly, an error here is
 not cosmetic. The list of models still needing them is
 [\`docs/kv-architecture-wanted.md\`](docs/kv-architecture-wanted.md) — the cheapest
 useful contribution anyone can make.
@@ -237,5 +262,6 @@ rather than demonstrates.
 *Generated by \`npm run docs:methodology\` from the live model. Do not edit by hand.*
 `
 
-writeFileSync(join(ROOT, 'METHODOLOGY.md'), doc)
-console.log(`Wrote METHODOLOGY.md — ${layers.length} layers, ${counts.estimate ?? 0} estimate, ${Object.keys(KV_ARCH).length}/${MODELS.length} KV published`)
+const out = process.argv[2] ? resolve(process.argv[2]) : join(ROOT, 'METHODOLOGY.md')
+writeFileSync(out, doc)
+console.log(`Wrote ${relative(ROOT, out)} — ${layers.length} layers, ${counts.estimate ?? 0} estimate, ${KV_PUBLISHED}/${MODELS.length} KV published`)

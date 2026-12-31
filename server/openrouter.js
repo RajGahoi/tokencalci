@@ -24,7 +24,12 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-export const SNAPSHOT_PATH = join(__dirname, 'openrouter-snapshot.json')
+// Overridable only so the weekly refresh can be exercised end to end against a
+// scratch file — the guard that refuses a degraded snapshot is worth nothing if
+// the only way to test it is to overwrite the committed one. Nothing in the
+// running server sets this; unset, it is the committed path it always was.
+export const SNAPSHOT_PATH = process.env.OPENROUTER_SNAPSHOT_PATH
+  || join(__dirname, 'openrouter-snapshot.json')
 
 const BASE = 'https://openrouter.ai/api/v1'
 export const REFRESH_DAYS = 7
@@ -125,7 +130,7 @@ async function get(path, { timeout = 25000 } = {}) {
     const res = await fetch(`${BASE}${path}`, {
       signal: c.signal,
       headers: {
-        'User-Agent': 'tokencalci-connector',
+        'User-Agent': 'plimsoll-connector',
         Accept: 'application/json',
         // Throughput and latency are served ONLY to authenticated callers. Measured
         // on one model: anonymous returns the fields null on 0 of 7 endpoints,
@@ -269,6 +274,13 @@ const round = (n) => (n == null ? null : Math.round(n * 1e4) / 1e4)
 // Two feeds agreeing raises confidence; two feeds disagreeing by 5x means the
 // number is uncertain and the user should be told, not smoothed over. A
 // single-source tool structurally cannot produce this signal.
+//
+// It carries its own date. The block ships inside /api/decide, whose only other
+// date (`pricesAsOf`) belongs to the 6-hourly LiteLLM feed, while every number
+// here comes from the weekly OpenRouter snapshot. A caller reading one date over
+// two feeds of different vintages is the §3 failure of docs/architecture.md: the
+// label from one object, the value from another. So the vintage is derived from
+// `snap` — the object the medians were computed from — and travels with them.
 export function crossCheck(catalogId, litellmIn, snap) {
   const e = snap?.endpoints?.[catalogId]
   if (!e?.providers?.length) return null
@@ -281,6 +293,11 @@ export function crossCheck(catalogId, litellmIn, snap) {
   const agrees = ratio == null ? null : ratio <= 1.5 && ratio >= 1 / 1.5
 
   const uptimes = e.providers.map((p) => p.uptime30m).filter((v) => v != null)
+
+  const fresh = freshness(snap)
+  const vintage = fresh.fetchedAt
+    ? ` The OpenRouter side of this comparison is the ${fresh.fetchedAt} snapshot, ${fresh.ageDays} day(s) old${fresh.stale ? ' and past its weekly refresh' : ''} — not the price-feed date beside it.`
+    : ''
 
   return {
     openrouterId: e.orId,
@@ -295,10 +312,18 @@ export function crossCheck(catalogId, litellmIn, snap) {
     uptime: uptimes.length
       ? { min: round(Math.min(...uptimes)), median: round(median(uptimes)), max: round(Math.max(...uptimes)), sampled: uptimes.length }
       : null,
+    // The vintage of the numbers in this block, from the snapshot that produced
+    // them. Null only when the snapshot carries no date at all.
+    asOf: fresh.fetchedAt || null,
+    ageDays: fresh.ageDays,
+    stale: !!fresh.stale,
+    // The vintage rides on the note too, because the note is the part that gets
+    // quoted — into /api/decide's caveats, into agent output — away from the
+    // fields above it.
     note: agrees === false
-      ? `The two independent price feeds disagree by ${round(ratio)}x on this model. Treat its cost as uncertain and check the provider you would actually use.`
+      ? `The two independent price feeds disagree by ${round(ratio)}x on this model. Treat its cost as uncertain and check the provider you would actually use.${vintage}`
       : agrees === true
-        ? 'Two independent price feeds agree within 1.5x.'
+        ? `Two independent price feeds agree within 1.5x.${vintage}`
         : null
   }
 }

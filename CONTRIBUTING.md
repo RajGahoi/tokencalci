@@ -1,4 +1,4 @@
-# Contributing to tokencalci
+# Contributing to plimsoll
 
 This repository holds two things with different rules:
 
@@ -14,14 +14,26 @@ is built the way it is.
 ## Getting set up
 
 ```bash
-git clone https://github.com/brettleehari/tokencalci
-cd tokencalci
+git clone https://github.com/openplimsoll/plimsoll
+cd plimsoll
 npm install
 npm test          # the suite — about half a second
 npm start         # the calculator on http://localhost:3001
 ```
 
 Node 20 or newer. No build step is needed to run the tests.
+
+**Changing the frontend?** `npm start` serves whatever is in `dist/`, so your edits
+to `client/src` will not appear until you rebuild. Use two terminals instead:
+
+```bash
+npm run dev:server   # the API, on :3001
+npm run dev:web      # Vite with hot reload, on :5173 — open this one
+```
+
+Open `:5173`, not `:3001`. Vite proxies `/api` through to the server, so both halves
+work. This is in here because the first thing a frontend contributor does is edit a
+component, reload `:3001`, see nothing change, and conclude the project is broken.
 
 **No credentials are required** for any of that, or to reproduce every table in the
 paper — it all runs from committed snapshots with no network. Keys only matter if you
@@ -109,8 +121,10 @@ protects it, and the re-pin ritual for moving the paper.
 
 **Correcting the KV-cache architecture table.** The highest-value contribution, and
 it needs no knowledge of this codebase. `KV_ARCH` in `client/src/hwdata.js` holds
-attention parameters for 17 of 55 catalogue models; the rest are estimated, and the
-estimates drive fleet sizing directly. One model card, four numbers, one citation.
+attention parameters that are `published` for 16 of 55 catalogue models; the other 39
+are estimated, and the estimates drive fleet sizing directly. Count grades, not rows:
+the table has more rows than that, two of which carry their own `estimate` basis.
+One model card, four numbers, one citation.
 See [the tracking issue](../../issues) and `docs/kv-architecture-wanted.md`.
 
 **Adding a model to the catalogue.** New open-weight releases go stale fast. See
@@ -138,9 +152,85 @@ formatter, deliberately.
 Every number a user sees must trace to an input or a dated feed. A pull request that
 introduces an unsourced constant will be asked where it came from.
 
+## Who you are building for
+
+Five people arrive here for different reasons, and when two of them want different
+things, [`docs/personas.md`](docs/personas.md) says which order to resolve it in.
+Worth two minutes before a UI or docs change — it also lists the path each one walks,
+so you can walk it yourself and see what you broke.
+
+## Claiming issues
+
+Comment on anything you want and it's yours — we'll assign it. No form, no waiting
+for approval.
+
+**Take as many as you like.** There's no cap and we'd rather you took five than one.
+If you want a whole milestone, say so. This project's problem is not too many people
+reaching for the same work.
+
+Two things that help a batch actually land:
+
+- **Ask for the order.** Some issues unblock others — the share buttons are pointless
+  until links preview properly, and the dynamic card needs the static one to fall back
+  to. We'll tell you which one to do first so the batch ships instead of stalling.
+- **Say when you're stuck or out of time.** That's normal and useful, and it costs you
+  nothing — we'll unassign and you can pick it up again later. Going quiet is the only
+  version that wastes anybody's time.
+
+Nothing reserves an issue except an assignment, and nothing is held against you for
+dropping one.
+
+## Sign your commits
+
+Commit with `-s`:
+
+```bash
+git commit -s -m "your message"
+```
+
+That appends a `Signed-off-by:` line. By adding it you assert the
+[Developer Certificate of Origin](DCO) — in short, that you wrote the work, or
+otherwise have the right to contribute it under this project's licence. It is one
+line, there is nothing to sign, and no copyright is assigned to anyone.
+
+**This project has two licences, and your sign-off covers both:** code under
+Apache-2.0, and prose or data under CC BY 4.0 — the paper, the essays, and
+everything in [`data/`](data/LICENSE), including a benchmark you submit. That used
+to be one sentence at the very end of this file, which is not where anybody reads
+it. If you are submitting a measurement,
+[`data/benchmarks/README.md`](data/benchmarks/README.md) spells out what gets
+published alongside it and for how long.
+
+Forgot? Nothing is lost:
+
+```bash
+git commit --amend -s --no-edit && git push --force-with-lease   # last commit
+git rebase --signoff origin/main && git push --force-with-lease  # whole branch
+```
+
+CI checks it and tells you which commits are missing it. A DCO rather than a CLA
+because a CLA asks a stranger to sign a legal document before their first patch,
+and that is friction this project would rather not impose.
+
+## How your PR gets reviewed
+
+A human merges, but you may get a first pass from Claude within a minute or two of
+opening the PR — it reads [`.github/REVIEW.md`](.github/REVIEW.md), which is a list
+of traps specific to this project rather than generic advice.
+
+It is **advice, not a gate.** Nothing it says is a required check, and it is wrong
+sometimes. Push back in the thread if it is; that is a normal part of review here.
+Mention `@claude` on the PR to ask for another look, or a question about a specific
+line.
+
+If it misses something it should have caught, the fix is a line in `REVIEW.md` — it
+starts each run with no memory of previous ones, so anything worth knowing has to
+live in the repository.
+
 ## Pull requests
 
 - Branch from `main`, keep it focused, and describe what changed and why.
+- Commits are signed off (see above). CI will tell you if one is not.
 - `npm test` must pass. CI runs it on Node 20, 22 and 24.
 - If the golden transcript changed, explain the diff.
 - Data snapshots under `server/` are refreshed by automation; you should not need to
@@ -171,5 +261,5 @@ just has to be visible.
 Use [Discussions](../../discussions) to ask anything, propose a direction, or argue
 with the paper. Issues are for specific, actionable things.
 
-By contributing you agree your code is MIT-licensed and any prose or data is
+By contributing you agree your code is Apache-2.0-licensed and any prose or data is
 CC BY 4.0, matching the repository.

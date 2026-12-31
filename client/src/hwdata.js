@@ -47,6 +47,7 @@ export const QUALITY_BASIS = {
 }
 export const GPUS = [
   { id: 'rtx4090', name: 'RTX 4090',   vram: 24,  rentHr: 0.34, capex: 1900,  nodePerGpu: 1500, powerW: 450 },
+  { id: 'rtx3090', name: 'RTX 3090', vram: 24, rentHr: 0.20, capex: 700, nodePerGpu: 1500, powerW: 350 },
   { id: 'l40s',    name: 'L40S',       vram: 48,  rentHr: 0.63, capex: 9500,  nodePerGpu: 6000, powerW: 350 },
   { id: 'a100',    name: 'A100 80GB',  vram: 80,  rentHr: 0.83, capex: 16000, nodePerGpu: 8000, powerW: 400 },
   { id: 'h100',    name: 'H100 80GB',  vram: 80,  rentHr: 2.40, capex: 28000, nodePerGpu: 9000, powerW: 700 },
@@ -59,13 +60,65 @@ export const GPUS = [
 // rent figure came from, so the UI can badge live vs constant the same way it
 // does for model prices.
 export function pricedGpus(gpuFeed, { tier = 'median' } = {}) {
+  // TWO DIFFERENT SHAPES ARRIVE HERE, and for months the second one silently lost.
+  //
+  // The server passes the RAW feed, where `gpus` is keyed by id: gpus['h100'].median.
+  // The browser passes the /api/gpus RESPONSE, where `gpus` is an ARRAY that the
+  // server has already priced. On an array `gpus['h100']` is undefined, so every
+  // client call fell through to the dated constant — $2.40 against a live $3.33 —
+  // while the page went on rendering "Rental rates come from N live marketplace
+  // queries as of <today>", because the stamp reads gpuFeed.asOf directly and never
+  // touched the number it was describing.
+  //
+  // A provenance claim the figures do not honour is the worst defect this project
+  // can carry, and it was invisible: both paths produce a plausible price.
+  // `capex` is stamped on BOTH paths and on every branch, because `rentHr` has a
+  // feed and `capex` does not: whichever shape arrives, the purchase price in it is
+  // the catalogue constant above. Carrying its date on the same object as the
+  // number is what stops a surface reaching for the nearest date it can see —
+  // which is how a 2026-07 purchase price came to be published under the
+  // model-price feed's today on the budget page. A feed that one day supplies its
+  // own capex date wins, hence the spread order on the array path.
+  if (Array.isArray(gpuFeed?.gpus)) return gpuFeed.gpus.map((g) => ({ capexAsOf: CAPEX_AS_OF, ...g }))
+
   return GPUS.map((g) => {
     const live = gpuFeed?.gpus?.[g.id]
     if (live && live[tier] > 0) {
-      return { ...g, rentHr: live[tier], rentSource: 'live', rentSpread: live, rentAsOf: gpuFeed.asOf }
+      return { ...g, capexAsOf: CAPEX_AS_OF, rentHr: live[tier], rentSource: 'live', rentSpread: live, rentAsOf: gpuFeed.asOf }
     }
-    return { ...g, rentSource: 'constant', rentSpread: null, rentAsOf: CAPEX_AS_OF }
+    return { ...g, capexAsOf: CAPEX_AS_OF, rentSource: 'constant', rentSpread: null, rentAsOf: CAPEX_AS_OF }
   })
+}
+
+// What the page may CLAIM about GPU rental prices, read off the priced cards
+// themselves rather than off the feed envelope.
+//
+// The envelope lies by construction, and not because anyone was careless:
+// gpuprices.js sets `live: ok > 0` and `asOf: <today>` the moment ONE of seven
+// per-GPU queries succeeds, while pricedGpus() falls back PER CARD to the
+// CAPEX_AS_OF constant. One 429 on the H100 query and `{live: true, covered: 6,
+// asOf: <today>}` sits above an H100 estimate computed from a constant months
+// old. That is the $2.40 bug again at per-GPU granularity — the label from the
+// feed object, the value from the per-GPU one — and docs/architecture.md §3 says
+// the two must come from the same object or they will eventually disagree.
+//
+// So every caller that writes a freshness sentence takes its counts and its date
+// from here, where both are derived from the cards that were actually priced.
+export function gpuRentalProvenance(gpuFeed, { tier = 'median' } = {}) {
+  const priced = pricedGpus(gpuFeed, { tier })
+  const live = priced.filter((g) => g.rentSource === 'live')
+  const constant = priced.filter((g) => g.rentSource !== 'live')
+  return {
+    priced,
+    live,
+    constant,
+    // Null when nothing priced live: a date with no live card under it is the
+    // claim we are trying to stop making.
+    asOf: live.length ? live.map((g) => g.rentAsOf).sort().at(-1) : null,
+    anyLive: live.length > 0,
+    allLive: live.length > 0 && live.length === priced.length,
+    capexAsOf: gpuFeed?.capexAsOf || CAPEX_AS_OF
+  }
 }
 
 // Open-weight models worth self-hosting, refreshed against the live feed (2026).
@@ -271,7 +324,14 @@ export function pricedModels(feed) {
         blendedOnly: m.apiPer1M
       },
       livePrice: false,
-      asOf: feed?.asOf || null
+      // No date, because no feed confirmed this number. `apiPer1M` is a
+      // hand-maintained constant from the MODELS table; stamping it with the
+      // LiteLLM feed's as-of date told /api/models callers that an upstream had
+      // priced it on a day the feed never mentioned it. The date belongs to the
+      // feed object, the number to the catalogue literal, so they do not travel
+      // together. /badge/:model.svg already refuses to serve these for the same
+      // reason.
+      asOf: null
     }
   })
 }
@@ -337,6 +397,8 @@ export const KV_ARCH = {
   'qwen3-8b':       { layers: 36,  kvHeads: 8,  headDim: 128, kind: 'gqa' },
   'qwen-72b':       { layers: 80,  kvHeads: 8,  headDim: 128, kind: 'gqa' },
   'qwen-32b':       { layers: 64,  kvHeads: 8,  headDim: 128, kind: 'gqa' },
+  // Microsoft Phi-4.
+  'phi-4':          { layers: 40,  kvHeads: 10, headDim: 128, kind: 'gqa' },
   // Mistral.
   'mistral-small-3':{ layers: 40,  kvHeads: 8,  headDim: 128, kind: 'gqa' },
   'mistral-7b':     { layers: 32,  kvHeads: 8,  headDim: 128, kind: 'gqa' },
@@ -389,8 +451,187 @@ export const PRECISIONS = [
   { id: 'fp8',  label: 'FP8',              bytesPerParam: 1.0,
     note: 'The mainstream serving precision for 2025–26 releases, and what many of them ship in.' },
   { id: 'int4', label: 'INT4 (quantised)', bytesPerParam: 0.5,
-    note: 'Aggressive quantisation. Quality impact is model- and task-dependent and is NOT modelled here.' }
+    note: 'Aggressive quantisation. Quality impact is model- and task-dependent and is NOT modelled here. The nominal 4.00 bits — no quantisation format on disk is this light; see WEIGHT_FORMATS.' }
 ]
+
+// ---- WHAT A QUANTISED CHECKPOINT ACTUALLY WEIGHS ------------------------------
+//
+// `int4` above is 0.5 bytes/param, i.e. 4.00 bits. No format anyone downloads is
+// 4.00 bits. Every real one carries per-group scales, zero points and a mixture of
+// tensor types on top of the 4-bit payload, and some leave whole tensors — usually
+// the embedding and the output head — unquantised. The overhead is not a rounding
+// error: GGUF Q4_K_M lands near 4.86 bits, 22% above nominal.
+//
+// It changes answers. Llama 3.3 70B at ctx 8192, concurrency 1 totals ~45 GB at
+// 0.5 B/param, which fits two 24 GB cards; at Q4_K_M's real footprint it totals ~54 GB,
+// which does not. Issue #31 asks "I have two 3090s, what can I run?" — and the
+// nominal figure is the only one that answers yes.
+//
+// METHOD, so it can be checked and disagreed with. For each row below:
+//
+//   bytes / params = bytes per weight
+//
+// `bytes` is the published blob size of the quantised file(s) from the HuggingFace
+// model API (`?blobs=true`). `params` is the parameter count of the SAME weights:
+// for GGUF, the `gguf.total` HuggingFace parses out of the file itself; for the
+// safetensors formats, `safetensors.total` of the unquantised base repo named in
+// `paramsFrom`, because a quantised repo reports packed elements, not parameters.
+// Both numbers are read, the division is ours. The readings are a flat list on
+// purpose: the headline figure is the MEDIAN of its rows, computed at load, so
+// there is no stored constant that can drift away from its own evidence.
+//
+// CONFIDENCE: `derived`, and deliberately not `measured`. We ran nothing. We
+// divided two numbers a public API reported on the date below. Writing `measured`
+// here is the exact mistake that cost four layers of this registry their grade.
+//
+// WHY THESE ARE NOT IN `PRECISIONS`. A PRECISIONS entry is selectable in the UI
+// and accepted by the API, and throughput.js prices a precision through
+// PRECISION_SPEEDUP, which has no entry for any of these — a format added there
+// would be sized correctly and then clocked at fp16 speed, silently. These rows
+// describe the weight footprint and nothing else. Making them selectable is a
+// larger change and needs a throughput anchor per format first.
+export const WEIGHT_FORMAT_READINGS_AS_OF = '2026-12-27'
+
+export const WEIGHT_FORMAT_READINGS = [
+  // GGUF Q4_K_M — llama.cpp's default recommendation, and what most local setups run.
+  { format: 'gguf-q4km', repo: 'unsloth/Llama-3.3-70B-Instruct-GGUF',             file: 'Llama-3.3-70B-Instruct-Q4_K_M.gguf',             bytes: 42520398432, params: 70553706560, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q4km', repo: 'bartowski/Qwen_Qwen3-32B-GGUF',                   file: 'Qwen_Qwen3-32B-Q4_K_M.gguf',                     bytes: 19762149696, params: 32762123264, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q4km', repo: 'bartowski/google_gemma-3-27b-it-GGUF',            file: 'google_gemma-3-27b-it-Q4_K_M.gguf',              bytes: 16546404992, params: 27009002240, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q4km', repo: 'bartowski/Mistral-Small-24B-Instruct-2501-GGUF',  file: 'Mistral-Small-24B-Instruct-2501-Q4_K_M.gguf',    bytes: 14333908672, params: 23572403200, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q4km', repo: 'bartowski/Meta-Llama-3.1-8B-Instruct-GGUF',       file: 'Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf',         bytes: 4920739232,  params: 8030261312,  paramsFrom: 'gguf.total' },
+
+  // GGUF Q5_K_M — the next step up, and the one people reach for when Q4 hurts.
+  { format: 'gguf-q5km', repo: 'unsloth/Llama-3.3-70B-Instruct-GGUF',             file: 'Llama-3.3-70B-Instruct-Q5_K_M.gguf',             bytes: 49949821536, params: 70553706560, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q5km', repo: 'bartowski/Qwen_Qwen3-32B-GGUF',                   file: 'Qwen_Qwen3-32B-Q5_K_M.gguf',                     bytes: 23214831936, params: 32762123264, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q5km', repo: 'bartowski/google_gemma-3-27b-it-GGUF',            file: 'google_gemma-3-27b-it-Q5_K_M.gguf',              bytes: 19271391872, params: 27009002240, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q5km', repo: 'bartowski/Mistral-Small-24B-Instruct-2501-GGUF',  file: 'Mistral-Small-24B-Instruct-2501-Q5_K_M.gguf',    bytes: 16763983552, params: 23572403200, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q5km', repo: 'bartowski/Meta-Llama-3.1-8B-Instruct-GGUF',       file: 'Meta-Llama-3.1-8B-Instruct-Q5_K_M.gguf',         bytes: 5732992416,  params: 8030261312,  paramsFrom: 'gguf.total' },
+
+  // MLX 4-bit — what an Apple-silicon box runs. Sum of every .safetensors in the repo.
+  { format: 'mlx-4bit', repo: 'mlx-community/Llama-3.3-70B-Instruct-4bit',             file: '*.safetensors', bytes: 39688567605, params: 70553706496, paramsFrom: 'meta-llama/Llama-3.3-70B-Instruct safetensors.total' },
+  { format: 'mlx-4bit', repo: 'mlx-community/Qwen3-32B-4bit',                          file: '*.safetensors', bytes: 18429850874, params: 32762123264, paramsFrom: 'Qwen/Qwen3-32B safetensors.total' },
+  { format: 'mlx-4bit', repo: 'mlx-community/Qwen2.5-32B-Instruct-4bit',               file: '*.safetensors', bytes: 18431478459, params: 32763876352, paramsFrom: 'Qwen/Qwen2.5-32B-Instruct safetensors.total' },
+  { format: 'mlx-4bit', repo: 'mlx-community/Mistral-Small-24B-Instruct-2501-4bit',    file: '*.safetensors', bytes: 13260178181, params: 23572403200, paramsFrom: 'mistralai/Mistral-Small-24B-Instruct-2501 safetensors.total' },
+  { format: 'mlx-4bit', repo: 'mlx-community/Qwen3-8B-4bit',                           file: '*.safetensors', bytes: 4607835174,  params: 8190735360,  paramsFrom: 'Qwen/Qwen3-8B safetensors.total' },
+  { format: 'mlx-4bit', repo: 'mlx-community/Meta-Llama-3.1-8B-Instruct-4bit',         file: '*.safetensors', bytes: 4517488999,  params: 8030261248,  paramsFrom: 'meta-llama/Llama-3.1-8B-Instruct safetensors.total' },
+
+  // AWQ 4-bit, group 128 — vLLM's common quantised path. Recorded, NOT averaged
+  // into a constant; see the `bytesPerParam: null` row in WEIGHT_FORMATS for why.
+  { format: 'awq-g128', repo: 'Qwen/Qwen3-32B-AWQ',                                    file: '*.safetensors', bytes: 19325481744, params: 32762123264, paramsFrom: 'Qwen/Qwen3-32B safetensors.total' },
+  { format: 'awq-g128', repo: 'Qwen/Qwen2.5-32B-Instruct-AWQ',                         file: '*.safetensors', bytes: 19328993904, params: 32763876352, paramsFrom: 'Qwen/Qwen2.5-32B-Instruct safetensors.total' },
+  { format: 'awq-g128', repo: 'Qwen/Qwen2.5-72B-Instruct-AWQ',                          file: '*.safetensors', bytes: 41595756104, params: 72706203648, paramsFrom: 'Qwen/Qwen2.5-72B-Instruct safetensors.total' },
+  { format: 'awq-g128', repo: 'hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4',    file: '*.safetensors', bytes: 5727938576,  params: 8030261248,  paramsFrom: 'meta-llama/Llama-3.1-8B-Instruct safetensors.total' },
+  { format: 'awq-g128', repo: 'hugging-quants/Meta-Llama-3.1-70B-Instruct-AWQ-INT4',   file: '*.safetensors', bytes: 39767996256, params: 70553706496, paramsFrom: 'meta-llama/Llama-3.1-70B-Instruct safetensors.total' },
+  { format: 'awq-g128', repo: 'stelterlab/Mistral-Small-24B-Instruct-2501-AWQ',        file: '*.safetensors', bytes: 14234370648, params: 23572403200, paramsFrom: 'mistralai/Mistral-Small-24B-Instruct-2501 safetensors.total' },
+
+  // CONTROLS. These two formats are uniform — every tensor uses one block layout —
+  // so the llama.cpp spec gives an exact answer, and the readings can be checked
+  // against it rather than believed. Q8_0 is 34 bytes per 32 weights (8.5000 bits);
+  // Q6_K is 210 bytes per 256 (6.5625 bits). If the whole-file readings reproduce
+  // those, reading blob sizes is a sound way to get bytes per weight; if they do
+  // not, nothing else on this list means anything either. They are kept in the data
+  // and asserted in test/weight-formats.test.js, not left as a claim in a comment.
+  { format: 'gguf-q6k', repo: 'bartowski/Qwen_Qwen3-32B-GGUF',                  file: 'Qwen_Qwen3-32B-Q6_K.gguf',                  bytes: 26883306816, params: 32762123264, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q6k', repo: 'bartowski/google_gemma-3-27b-it-GGUF',           file: 'google_gemma-3-27b-it-Q6_K.gguf',           bytes: 22166690432, params: 27009002240, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q6k', repo: 'bartowski/Mistral-Small-24B-Instruct-2501-GGUF', file: 'Mistral-Small-24B-Instruct-2501-Q6_K.gguf', bytes: 19345938112, params: 23572403200, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q6k', repo: 'bartowski/Meta-Llama-3.1-8B-Instruct-GGUF',      file: 'Meta-Llama-3.1-8B-Instruct-Q6_K.gguf',      bytes: 6596011424,  params: 8030261312,  paramsFrom: 'gguf.total' },
+  { format: 'gguf-q80', repo: 'bartowski/Qwen_Qwen3-32B-GGUF',                  file: 'Qwen_Qwen3-32B-Q8_0.gguf',                  bytes: 34817719616, params: 32762123264, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q80', repo: 'bartowski/google_gemma-3-27b-it-GGUF',           file: 'google_gemma-3-27b-it-Q8_0.gguf',           bytes: 28707605120, params: 27009002240, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q80', repo: 'bartowski/Mistral-Small-24B-Instruct-2501-GGUF', file: 'Mistral-Small-24B-Instruct-2501-Q8_0.gguf', bytes: 25054779072, params: 23572403200, paramsFrom: 'gguf.total' },
+  { format: 'gguf-q80', repo: 'bartowski/Meta-Llama-3.1-8B-Instruct-GGUF',      file: 'Meta-Llama-3.1-8B-Instruct-Q8_0.gguf',      bytes: 8540775840,  params: 8030261312,  paramsFrom: 'gguf.total' }
+]
+
+// Bits per weight the published format specification implies, where the format is
+// uniform enough to imply one. The _M mixtures have no entry because they are not
+// one layout: llama.cpp's Q4_K_M promotes some tensors to Q6_K and leaves the
+// output head heavier again, and the mix depends on the model's own shape. That is
+// precisely why the headline figures come from files rather than from arithmetic.
+export const FORMAT_SPEC_BITS = {
+  // block_q8_0: 32 quants + one fp16 scale = 34 bytes per 32 weights.
+  'gguf-q80': 8.5,
+  // block_q6_K: ql 128 + qh 64 + scales 16 + d 2 = 210 bytes per 256 weights.
+  'gguf-q6k': 6.5625,
+  // mlx quantise, group_size 64: 4 bits + one fp16 scale and one fp16 bias per group.
+  'mlx-4bit': 4.5
+}
+
+const readingsFor = (id) => WEIGHT_FORMAT_READINGS.filter((r) => r.format === id)
+const ratios = (id) => readingsFor(id).map((r) => r.bytes / r.params).sort((a, b) => a - b)
+const median = (xs) => (xs.length % 2 ? xs[(xs.length - 1) / 2] : (xs[xs.length / 2 - 1] + xs[xs.length / 2]) / 2)
+
+// Spread across the sample, as a fraction of the smallest reading. It is reported
+// rather than hidden because it is the number that decides whether a format HAS a
+// bytes-per-weight at all.
+function sampleOf(id) {
+  const r = ratios(id)
+  return { n: r.length, lo: r[0], hi: r[r.length - 1], spread: r[r.length - 1] / r[0] - 1 }
+}
+
+// `bytesPerParam` is the median of the readings above, or null where the readings
+// refuse to support one. A null is a real answer here, not a gap.
+export const WEIGHT_FORMATS = [
+  {
+    id: 'gguf-q4km',
+    label: 'GGUF Q4_K_M',
+    bytesPerParam: median(ratios('gguf-q4km')),
+    sample: sampleOf('gguf-q4km'),
+    basis: 'derived',
+    asOf: WEIGHT_FORMAT_READINGS_AS_OF,
+    source: 'HuggingFace model API blob sizes ÷ parsed GGUF parameter counts',
+    note: 'llama.cpp\'s default recommendation. A mixture, not one block layout — some tensors are promoted to Q6_K — so it has no exact spec figure and the files are the only honest source.',
+    limitation: 'Five checkpoints, four architectures, two uploaders. The 1.7% spread across them is real: the mixture depends on the model\'s own tensor shapes.'
+  },
+  {
+    id: 'gguf-q5km',
+    label: 'GGUF Q5_K_M',
+    bytesPerParam: median(ratios('gguf-q5km')),
+    sample: sampleOf('gguf-q5km'),
+    basis: 'derived',
+    asOf: WEIGHT_FORMAT_READINGS_AS_OF,
+    source: 'HuggingFace model API blob sizes ÷ parsed GGUF parameter counts',
+    note: 'The step up from Q4_K_M, and 42% heavier than the nominal 4-bit figure this tool still sizes with.',
+    limitation: 'Same five checkpoints as Q4_K_M, so the sample is not independent of it.'
+  },
+  {
+    id: 'mlx-4bit',
+    label: 'MLX 4-bit (group 64)',
+    bytesPerParam: median(ratios('mlx-4bit')),
+    sample: sampleOf('mlx-4bit'),
+    basis: 'derived',
+    asOf: WEIGHT_FORMAT_READINGS_AS_OF,
+    source: 'HuggingFace model API blob sizes ÷ base-repo safetensors parameter counts',
+    note: 'Uniform: every group of 64 weights carries an fp16 scale and an fp16 bias, so the spec implies 4.5000 bits and the six readings land on 4.500. Measurement and specification agree here, which is the strongest row on this list.',
+    limitation: 'Text models only. A vision-language checkpoint is heavier because mlx-vlm leaves the vision tower unquantised — mlx-community/gemma-3-27b-it-4bit reads 4.91 bits — so this figure does not carry to multimodal weights.'
+  },
+  {
+    id: 'awq-g128',
+    label: 'AWQ 4-bit (group 128)',
+    bytesPerParam: null,
+    sample: sampleOf('awq-g128'),
+    basis: 'derived',
+    asOf: WEIGHT_FORMAT_READINGS_AS_OF,
+    source: 'HuggingFace model API blob sizes ÷ base-repo safetensors parameter counts',
+    note: 'NO CONSTANT IS OFFERED, because the six readings do not support one: 4.51 to 5.71 bits, a 27% spread, against 1.7% for Q4_K_M. AWQ quantises the linear layers and leaves the embedding and output head in fp16, so the checkpoint figure is set by how much of the model is vocabulary — Llama 3.1 8B keeps 13.1% of its parameters there and reads 5.71 bits; Qwen2.5 72B keeps 3.4% and reads 4.58.',
+    limitation: 'The LINEAR layers do have a spec figure: 4 bits + (16-bit scale + 4-bit zero) per 128 weights = 4.15625 bits. Stripping Llama 3.1 8B\'s fp16 embeddings from its reading leaves 4.157 bits, which matches. A per-model AWQ footprint is therefore computable from a parameter breakdown this catalogue does not hold — that is the work, not an average.'
+  }
+]
+
+// Bytes per weight for a format id, or null where the evidence refuses to name one.
+// Unknown ids return null rather than a default, so a caller cannot silently size a
+// fleet against a format nobody has read a file for.
+export function bytesPerWeightFor(id) {
+  const f = WEIGHT_FORMATS.find((x) => x.id === id)
+  return f ? f.bytesPerParam : null
+}
+
+// The single lookup `vramBreakdown` uses. PRECISIONS wins, then a weight format
+// that has a figure; anything unknown falls back to PRECISIONS[0] exactly as the
+// inline lookup it replaces did.
+export function precisionProfile(id) {
+  return PRECISIONS.find((p) => p.id === id)
+    || WEIGHT_FORMATS.find((f) => f.id === id && f.bytesPerParam != null)
+    || PRECISIONS[0]
+}
 
 // NATIVE SERVING PRECISION — the precision a model's weights were actually
 // released in, as distinct from the precision you choose to serve at.

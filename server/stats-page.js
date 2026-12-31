@@ -32,7 +32,7 @@ export function statsPage(_req, res) {
   res.type('html').send(`<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
-<title>tokencalci — traffic</title>
+<title>plimsoll — traffic</title>
 <style>
 :root{--bg:#f5f5f7;--panel:#fff;--line:#d2d2d7;--text:#1d1d1f;--muted:#6e6e73;--accent:#0071e3}
 *{box-sizing:border-box}
@@ -70,6 +70,14 @@ code{background:#ededf0;padding:1px 5px;border-radius:4px;font-size:12px}
 <section><h2>API endpoints</h2>${rows(d.apiEndpoint, 'Health checks are excluded.')}</section>
 <section><h2>By day</h2>${rows(Object.fromEntries(days))}</section>
 <section><h2>Referral</h2>${rows(d.referrer)}</section>
+<!-- The page people read has to carry the undercount too, not only the JSON. These
+     counts are forwarded to a third-party dashboard under a per-minute ceiling, so a
+     burst is undercounted there; saying by how much is the difference between a
+     labelled gap and a silent one. -->
+<section><h2>Forwarded to the public dashboard</h2>${rows({
+  sent: d.forwarded.sent,
+  'dropped at the ceiling': d.forwarded.dropped
+}, `Ceiling ${d.forwarded.ceilingPerMinute}/minute, assumed rather than measured. Above it, forwarding stops so that one inbound request cannot buy one outbound request; the counts on this page are unaffected.`)}</section>
 
 <p class="note">
 Counts only — no IP addresses, no cookies, no identifiers, no user-agent strings retained,

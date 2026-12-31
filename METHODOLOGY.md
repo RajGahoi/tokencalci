@@ -1,62 +1,66 @@
 # Methodology
 
-How every number in tokencalci is produced, where it comes from, and how far it can
+How every number in plimsoll is produced, where it comes from, and how far it can
 be trusted. This is generated from the running model by `npm run docs:methodology`,
 so it cannot drift from the code it describes.
 
-Companion to the paper, [*From Free Weights to Reliable Tokens*](https://doi.org/10.5281/zenodo.24516238),
+Companion to the paper, [*From Free Weights to Reliable Tokens*](https://doi.org/10.5281/zenodo.24516237),
 whose appendices A and B cover the same ground in argument form.
 
 ---
 
 ## 1. The confidence scale
 
-Every input carries one of four grades. The grade is not decoration: it is the
-difference between a figure you can cite and one you can only consider.
+Every input carries one of 5 grades. The grade records **where a number came
+from**, not how much to trust it — a feed reading can be more reliable than a noisy
+single experiment. It is not decoration: it is the difference between a figure you
+can cite and one you can only consider.
 
 | Grade | Meaning | Count |
 |---|---|---|
-| `measured` | Retrieved from a dated feed; the exact record can be cited | 4 |
-| `derived` | Computed from a dated feed; the method is published here | 3 |
-| `published` | A figure from a named third party, not machine-retrieved | 6 |
-| `estimate` | Author's judgement; the weakest class, flagged wherever it appears | 1 |
+| `measured` | We ran the experiment ourselves on hardware we rented, and published the artefact. Reserved for that — nothing earns it by being fetched. | 0 |
+| `observed` | Fetched from a dated feed — we can point at the exact record. We did not measure the underlying thing; we read what someone published. | 4 |
+| `derived` | Computed by us from a dated feed; the method is published above. | 3 |
+| `published` | A real figure from a named third party, but not machine-fetched. | 6 |
+| `estimate` | Our own judgement. The weakest class — never present it as fact. | 2 |
 
 **The rule enforced throughout.** Layers marked `estimate` are our own judgement and are flagged wherever they appear. Do not present them as measurements.
 
-**1 of 14 layers is an `estimate`.** Anything resting on it should be
+**2 of 15 layers are `estimate`s.** Anything resting on them should be
 read as directional. The live machine-readable form of this table is at
-[`GET /api/sources`](https://tokencalci.onrender.com/api/sources).
+[`GET /api/sources`](https://plimsoll.onrender.com/api/sources).
 
 ---
 
-## 2. The fourteen data layers
+## 2. The 15 data layers
 
 | # | Layer | Source | Grade | Refresh | Principal limitation |
 |---|---|---|---|---|---|
-| 1 | Model API prices | LiteLLM — model_prices_and_context_window.json | `measured` | every 6 hours | Published list prices only — excludes negotiated enterprise rates, committed-use discounts and free tiers. |
+| 1 | Model API prices | LiteLLM — model_prices_and_context_window.json | `observed` | every 6 hours | Published list prices only — excludes negotiated enterprise rates, committed-use discounts and free tiers. |
 | 2 | Provider price spread | Derived from the LiteLLM feed | `derived` | every 6 hours | Hyperscaler managed offerings are excluded from the open-model sample — they publish one price per region, which would swamp the median. |
-| 3 | GPU rental prices | Vast.ai public marketplace API | `measured` | every 6 hours | Community/spot capacity — the median sits BELOW contracted neocloud and hyperscaler pricing for the same card. Use the upper end of the spread if you are buying enterprise capacity. |
+| 3 | GPU rental prices | Vast.ai public marketplace API | `observed` | every 6 hours | Community/spot capacity — the median sits BELOW contracted neocloud and hyperscaler pricing for the same card. Use the upper end of the spread if you are buying enterprise capacity. |
 | 4 | Price history & decline rate | Git history of the LiteLLM price file | `derived` | on demand (backfill script) | Some matchers span model generations, so a few individual series compare successive releases rather than one frozen model. The fixed basket is the reliable signal, not any single row. |
-| 5 | Serving precision, uptime & jurisdiction | OpenRouter public API | `measured` | weekly (automated) | Throughput and latency are served only to authenticated callers; they are present when the snapshot was refreshed with an API key. They are measured on multi-tenant gateway traffic at an unknown batch size and context length, so they describe how fast the API side is — they are NOT a like-for-like substitute for a self-host throughput estimate. Uptime is as observed through their gateway, not a provider SLA. |
+| 5 | Serving precision, uptime & jurisdiction | OpenRouter public API | `observed` | weekly (automated) | Throughput and latency are served only to authenticated callers; they are present when the snapshot was refreshed with an API key. They are measured on multi-tenant gateway traffic at an unknown batch size and context length, so they describe how fast the API side is — they are NOT a like-for-like substitute for a self-host throughput estimate. Uptime is as observed through their gateway, not a provider SLA. |
 | 6 | Second-source price agreement | LiteLLM feed vs OpenRouter, compared by us | `derived` | weekly (bounded by the OpenRouter snapshot) | The two feeds sample different provider sets, so some disagreement is expected. A large gap means the price is uncertain — not that one feed is wrong. |
-| 7 | GPU purchase price & node cost | Vendor and reseller street pricing | `published` | manual, dated | Purchase prices vary hugely by volume, region and vendor relationship. Node cost is an allocation, not a quote. |
+| 7 | GPU purchase price & node cost | Vendor and reseller street pricing | `published` | manual, dated | Purchase prices vary hugely by volume, region and vendor relationship. Node cost is an allocation, not a quote. The term that capex is spread over is NOT part of this layer — street pricing says nothing about amortisation, so `amortMonths` is graded under Operations labour & own-fleet defaults instead. |
 | 8 | Model specifications | Model cards, provider documentation and release announcements | `published` | manual, per catalog review | A hand-maintained table goes stale between reviews. Knowledge cutoffs in particular are often unpublished and are best-effort. |
 | 9 | Serving throughput (tokens/sec) | Published vLLM / SGLang serving benchmarks | `published` | manual, dated | These are benchmarks someone else ran, not measurements we made — and throughput swings ~100x across batch sizes, so they assume a throughput-optimised configuration at high concurrency. Very large MoE models needing many GPUs purely to hold expert weights (DeepSeek V3) run far slower than this predicts; that case is flagged rather than fitted, on a single data point. |
-| 10 | Capability tier | Editorial, informed by public benchmark reporting | `estimate` | manual, dated | NOT A BENCHMARK SCORE, and the only number here without a dated feed behind it. The industry reference (Artificial Analysis Intelligence Index) is not openly redistributable, and the open HuggingFace leaderboard is archived and covers no closed models — so nothing available ranks this catalog end to end. Treat a one-tier gap as noise. |
+| 10 | Capability tier | Editorial, informed by public benchmark reporting | `estimate` | manual, dated | NOT A BENCHMARK SCORE, and one of the two layers here with no dated feed behind it — the other being Operations labour & own-fleet defaults. The industry reference (Artificial Analysis Intelligence Index) is not openly redistributable, and the open HuggingFace leaderboard is archived and covers no closed models — so nothing available ranks this catalog end to end. Treat a one-tier gap as noise. |
 | 11 | Data-control options (ZDR, dedicated, in-region) | Provider policies and documentation | `published` | manual, dated | ZDR terms differ materially between providers, and between self-serve and negotiated agreements. This is a map of the options, not a compliance opinion — read the policy for the provider you would actually use. |
-| 12 | Power, space & staffing | Public energy statistics and colocation market ranges | `published` | manual, dated | Single global defaults — electricity and colo pricing vary enormously by region. Staffing cost is a placeholder for your real team cost, and it is the figure most calculators omit entirely. |
-| 13 | Routing split defaults | Published routing research (RouteLLM and successors) | `published` | manual, dated | Directional defaults, not a measurement of YOUR traffic. Reported hard-shares span roughly 14–40% depending on task and router. Routing cost itself is not modelled at all. |
-| 14 | Cache & batch discounts | Provider published rates (via the LiteLLM feed) + provider documentation | `measured` | every 6 hours | Cache modelling is simple: input tokens only, no cache-WRITE premium and no TTL expiry. Real savings depend on how much of your prompt is genuinely reused. |
+| 12 | Regional power & colocation costs | IEA Electricity 2025; CBRE / CPG 2025; Cushman & Wakefield India H1 2025 | `published` | manual, dated | Electricity benchmarks represent large industrial customers, not every local tariff. Colocation values are market asking-rent benchmarks; derived midpoints are not direct quotes. The shipped defaults are not themselves presets: $0.12/kWh and $150/kW·month sit outside the regional table (US colocation is $200, Paris $167.5, Chennai $91.8), so a reader who never picks a region is priced on a round number rather than on a benchmark. |
+| 13 | Operations labour & own-fleet defaults | None. Our own defaults, chosen by us. | `estimate` | manual, dated | ASSUMED, NOT MEASURED, and load-bearing. docs/architecture.md §7 records staffing as roughly 86% of the headline self-host-versus-API gap (#58); at this calculator’s own defaults it is nearer 2% of the self-host bill. Both can be true — they are different workloads — and that spread is the point: the term that can carry the verdict is the one with no evidence behind it. `amortMonths: 36` is a financing assumption wearing a technical label, and no cost of capital is modelled, so a dollar in month 36 counts as a dollar today. Put your own numbers in. |
+| 14 | Routing split defaults | Published routing research (RouteLLM and successors) | `published` | manual, dated | Directional defaults, not a measurement of YOUR traffic. Reported hard-shares span roughly 14–40% depending on task and router. Routing cost itself is not modelled at all. |
+| 15 | Cache & batch discounts | Provider published rates (via the LiteLLM feed) + provider documentation | `observed` | every 6 hours | Cache modelling is simple: input tokens only, no cache-WRITE premium and no TTL expiry. Real savings depend on how much of your prompt is genuinely reused. |
 
 ### Declared gaps
 
 Things the tool does **not** know, stated so nobody infers them:
 
-- [object Object]
-- [object Object]
-- [object Object]
-- [object Object]
-- [object Object]
+- **Measured throughput** — Nobody publishes self-host tokens/sec per GPU as an open feed. Artificial Analysis measures per-provider API speed; APXML models memory bandwidth. Closing this means benchmarking on real hardware — the single biggest quality gap in this tool.
+- **A benchmark-backed capability score** — Would require licensing Artificial Analysis, or running a fixed eval suite in-house for every model in the catalog.
+- **Enterprise and contracted GPU pricing** — The live rental feed is a community marketplace. Contracted neocloud and hyperscaler rates are not openly published, so the upper end of the spread is the best proxy we can show.
+- **Your actual traffic** — Every workload figure is something you typed. Importing real usage from a gateway or observability tool (LiteLLM, Helicone, Langfuse) would ground the whole calculation — and no planning tool in this space does it yet.
+- **Regional cost variation** — Electricity, colocation and salary defaults are single global figures. They are editable, but they are not localised.
 
 ---
 
@@ -70,8 +74,8 @@ deliberately with `npm run refresh:paper`, never automatically.
 |---|---|---|
 | `server/paper-prices.json` | 2026-10-01 | 3253 price keys |
 | `server/paper-gpu-prices.json` | 2026-10-01 | 6 GPU families |
-| `server/paper-openrouter.json` | 2026-10-04 | 466 models, 112 providers |
-| `server/price-history.json` | 2026-10-01 | 21 points, 2025-01-13 → 2026-09-14 |
+| `server/paper-openrouter.json` | 2026-11-29 | 439 models, 124 providers |
+| `server/price-history.json` | 2026-12-02 | 21 points, 2025-03-13 → 2026-11-14 |
 
 ---
 
@@ -105,8 +109,8 @@ tool will not.
 
 ### 4.2 KV-cache architecture
 
-Attention parameters are `published` for **17 of 55** catalogue models and
-estimated for the rest. Because KV now drives fleet size directly, an error here is
+Attention parameters are `published` for **16 of 55** catalogue models and
+estimated for the remaining 39. Because KV now drives fleet size directly, an error here is
 not cosmetic. The list of models still needing them is
 [`docs/kv-architecture-wanted.md`](docs/kv-architecture-wanted.md) — the cheapest
 useful contribution anyone can make.

@@ -1,26 +1,32 @@
-# tokencalci — open weights are not open inference
+# plimsoll — open weights are not open inference
 
 **What does it actually cost to serve an open-weight model yourself, versus renting
-the identical weights from a neocloud?** tokencalci answers that for your workload,
+the identical weights from a neocloud?** plimsoll answers that for your workload,
 and shows every number's source and confidence.
 
-**[Try it → tokencalci.onrender.com](https://tokencalci.onrender.com)** · **[Read the paper → PDF](https://tokencalci.onrender.com/paper.pdf)** · [DOI](https://doi.org/10.5281/zenodo.24516238)
+**[Try it → plimsoll.onrender.com](https://plimsoll.onrender.com)** · **[Read the paper → PDF](https://plimsoll.onrender.com/paper.pdf)** · [DOI](https://doi.org/10.5281/zenodo.24516237)
 
-[![CI](https://github.com/brettleehari/tokencalci/actions/workflows/ci.yml/badge.svg)](https://github.com/brettleehari/tokencalci/actions/workflows/ci.yml)
-[![CodeQL](https://github.com/brettleehari/tokencalci/actions/workflows/codeql.yml/badge.svg)](https://github.com/brettleehari/tokencalci/actions/workflows/codeql.yml)
-[![Weekly data refresh](https://github.com/brettleehari/tokencalci/actions/workflows/refresh-data.yml/badge.svg)](https://github.com/brettleehari/tokencalci/actions/workflows/refresh-data.yml)
-[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24516238-blue)](https://doi.org/10.5281/zenodo.24516238)
-[![License: MIT](https://img.shields.io/badge/code-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/openplimsoll/plimsoll/actions/workflows/ci.yml/badge.svg)](https://github.com/openplimsoll/plimsoll/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/openplimsoll/plimsoll/actions/workflows/codeql.yml/badge.svg)](https://github.com/openplimsoll/plimsoll/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/openplimsoll/plimsoll/badge)](https://scorecard.dev/viewer/?uri=github.com/openplimsoll/plimsoll)
+[![Weekly data refresh](https://github.com/openplimsoll/plimsoll/actions/workflows/refresh-data.yml/badge.svg)](https://github.com/openplimsoll/plimsoll/actions/workflows/refresh-data.yml)
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24516237-blue)](https://doi.org/10.5281/zenodo.24516237)
+[![License: Apache 2.0](https://img.shields.io/badge/code-Apache%202.0-blue.svg)](LICENSE)
 [![Content: CC BY 4.0](https://img.shields.io/badge/paper%20%26%20data-CC%20BY%204.0-lightgrey.svg)](LICENSE-CONTENT)
 
 > **Why trust the numbers?** Prices come from dated public feeds, refreshed weekly by
-> CI. Every input carries a confidence grade — `measured`, `derived`, `published` or
-> `estimate` — and [METHODOLOGY.md](METHODOLOGY.md) states each one with its source
-> and its limits. Where the model is weakest, it says so.
+> CI. Every input carries one of five confidence grades — `measured`, `observed`,
+> `derived`, `published`, `estimate` — and [METHODOLOGY.md](METHODOLOGY.md) states
+> each one with its source and its limits. Where the model is weakest, it says so.
+>
+> **Nothing here is graded `measured`, and that is the honest number.** `measured` is
+> reserved for experiments this project ran itself on hardware it rented. Two exist,
+> but they are a 0.6B model on cards outside the catalogue by a single operator, so
+> they are not independently reproduced and the throughput layer stays `published`.
+> The grade is not awarded for fetching something from a feed — that is `observed`,
+> and relabelling it was a correction this project had to make against itself.
 
-<!-- TODO: demo GIF. Record a 15-20s capture of entering a workload and reading the
-     verdict, save as docs/figures/demo.gif, and replace this comment with:
-     ![tokencalci walking through a workload to a self-host-versus-rent verdict](docs/figures/demo.gif) -->
+![plimsoll walking through a workload to a self-host-versus-rent verdict](docs/figures/demo.gif)
 
 ## Why this exists
 
@@ -68,14 +74,20 @@ the model assumed adding GPUs added throughput.
 
 ## Cite this work
 
-Archived on Zenodo with a versioned DOI covering the paper, the calculator and the
-price dataset together. Cite the DOI rather than a URL — the DOI is permanent and
-version-specific, the deployment host is neither.
+Archived on Zenodo with a versioned DOI. Cite the DOI rather than a URL — the DOI is
+permanent and version-specific, the deployment host is neither.
+
+**What the archived record actually holds, as of 2026-12-19: one PDF of the paper.**
+It does not hold the calculator or the price dataset, and four files in this
+repository used to say it did. Depositing the software and the dataset is tracked in
+[`docs/foundation-readiness.md`](docs/foundation-readiness.md); until it happens,
+reproducing the figures means cloning this repository, which takes about ten seconds
+and needs no credentials.
 
 ```
 Sudharshan, H. (2026). From Free Weights to Reliable Tokens: the ten layers of
 open-model inference, and the discipline forming around them. Zenodo.
-https://doi.org/10.5281/zenodo.24516238
+https://doi.org/10.5281/zenodo.24516237
 ```
 
 Also on [ResearchGate](https://www.researchgate.net/publication/418182462) ·
@@ -89,7 +101,7 @@ metadata in [`CITATION.cff`](CITATION.cff).
 Contributions are welcome — including ones that prove the numbers wrong.
 
 The most useful thing you can do needs no knowledge of this codebase: **supply the
-KV-cache architecture for a model**. Those four numbers drive fleet sizing, and 38 of
+KV-cache architecture for a model**. Those four numbers drive fleet sizing, and 40 of
 55 catalogue models are still estimated. See
 [`docs/kv-architecture-wanted.md`](docs/kv-architecture-wanted.md) for the list and
 how to read them off a model card.
@@ -99,14 +111,65 @@ and a single-GPU concurrency sweep closes that gap — see
 [`docs/credentials.md`](docs/credentials.md) for what each tier of hardware can
 contribute, and which keys are free.
 
+**How it is built:** [`docs/architecture.md`](docs/architecture.md) — the data
+pipeline and backend as they actually are, with diagrams. It leads with the part
+that matters: this is a provenance system that happens to do arithmetic, and the
+hard problem is keeping a number's source true as the number travels. It also
+records the time that failed silently for months.
+
 Start with [CONTRIBUTING.md](CONTRIBUTING.md) — particularly the part about the
 golden-transcript test, which is how a change to the model tells you which published
 figures it moves. Questions and arguments belong in
-[Discussions](https://github.com/brettleehari/tokencalci/discussions); specific
-actionable things in [Issues](https://github.com/brettleehari/tokencalci/issues).
+[Discussions](https://github.com/openplimsoll/plimsoll/discussions); specific
+actionable things in [Issues](https://github.com/openplimsoll/plimsoll/issues).
 
-**Licensing.** Source code is MIT ([`LICENSE`](LICENSE)). The paper and the
-reconstructed price series are CC BY 4.0 ([`LICENSE-CONTENT`](LICENSE-CONTENT)).
+**Who decides, and the risk in that.** One maintainer, which is this project's
+largest structural risk: if that person stops, nothing here has a second pair of
+hands. [`GOVERNANCE.md`](GOVERNANCE.md) says how decisions are made, what the
+conflict-of-interest disclosures are, and how to become a co-maintainer — a path
+that exists because it is wanted, not tolerated. Two of those statements used to
+say the risk was "named in the README" when the README said nothing of the kind.
+It says it now.
+
+**Licensing.** Source code is Apache 2.0 ([`LICENSE`](LICENSE), with
+[`NOTICE`](NOTICE)). The paper and the reconstructed price series are CC BY 4.0
+([`LICENSE-CONTENT`](LICENSE-CONTENT)), and so is everything under
+[`data/`](data/LICENSE) — the price CSV, the observation log and the contributed
+measurements — which until December 2026 sat under the code licence by default.
+The name itself is unregistered and uncleared; [`TRADEMARKS.md`](TRADEMARKS.md)
+says what that means for a fork. Released under MIT until December 2026;
+[`LICENSE-MIT-HISTORICAL`](LICENSE-MIT-HISTORICAL) explains what that means for
+earlier revisions.
+
+### How to credit this work
+
+Use it — that is what the licences are for. What is asked in return differs by what
+you take, and the stricter half is not the code.
+
+**Taking the code?** Apache 2.0. Keep the copyright notice, carry
+[`NOTICE`](NOTICE) forward in anything you redistribute, and state that you changed
+the files if you did. In exchange you get an explicit patent grant, which MIT did not
+offer. Pre-December-2026 revisions remain available under MIT if you prefer them.
+
+**Taking the argument, a figure, a table, or the price series?** That is CC BY 4.0,
+which *requires* attribution: credit the author, link the licence, and say if you
+changed anything. Please cite the archived record rather than linking the site — a
+DOI survives the URL moving, which a deployment host does not:
+
+> Sudharshan, H. *From Free Weights to Reliable Tokens: the ten layers of
+> open-model inference, and the discipline forming around them.* Working paper.
+> DOI: [10.5281/zenodo.24516237](https://doi.org/10.5281/zenodo.24516237)
+
+[`CITATION.cff`](CITATION.cff) carries machine-readable metadata, and GitHub's
+"Cite this repository" button generates BibTeX and APA from it.
+
+**Writing a tool that reads the API?** No obligation at all, but a link back is
+appreciated and helps the next person find where the numbers came from.
+
+**One thing worth saying plainly.** The decomposition — the ten layers, the
+confidence grading, the separation of bare compute from loaded cost — is the
+contribution here, more than any line of code. If it shapes how you think about
+serving economics, the citation is the acknowledgment that matters.
 
 ---
 
@@ -133,19 +196,30 @@ rather than hidden behind a median, and an agent-facing JSON API.
 
 ## Data
 
-**This tool doesn't generate data.** It aggregates public feeds and published
-figures; its contribution is *dimensional* — turning scattered per-token prices,
-GPU rental rates and hardware specs into one comparable question. That's a
-presentation wedge, not a data moat, and the **Sources** tab says so publicly.
+Most of what the calculator reads, it borrows: per-token prices, GPU rental rates
+and hardware specs come from public feeds, and turning them into one comparable
+question is a *dimensional* contribution rather than a data moat. The **Sources**
+tab says so publicly, every layer is dated and graded, and the layers that are our
+own estimates are flagged everywhere they appear, including in the API.
 
-Every layer is sourced, dated and graded by confidence — and the two layers that
-are our own estimates are flagged everywhere they appear, including in the API.
+**But the project now produces data of its own, and that is the part worth citing.**
+An earlier version of this section said "this tool doesn't generate data." That
+stopped being true:
+
+| Asset | What it is | Where |
+|---|---|---|
+| **Price series** | 21 monthly points for a fixed model basket, reconstructed from the price feed's own git history. We have not found this published anywhere else. | [`/api/history`](https://plimsoll.onrender.com/api/history) |
+| **Observation log** | Append-only, committed daily by CI — 117 rows so far across token prices, GPU prices and provider endpoints. Change-only, so the file records what moved rather than what was checked. | [`data/observations/`](data/observations) |
+| **Measurements** | Throughput runs on rented GPUs, published with their cost, their failures and their refusals to generalise. | [`data/benchmarks/`](data/benchmarks), [`docs/measurement-log.md`](docs/measurement-log.md) |
+| **The corrections** | Every figure this project has had to walk back, kept in the text rather than quietly edited. | the paper's §13 and Appendix C |
+
+Datasets get cited. Calculators get bookmarked.
 
 | Layer | Source | Live? |
 |---|---|---|
 | Model API prices | LiteLLM `model_prices_and_context_window.json` | live, 6h cache |
 | GPU rental | Vast.ai public marketplace, min/median/max per card | live, 6h cache |
-| Price history | git history of the LiteLLM price file (19 monthly points) | backfilled, re-runnable |
+| Price history | git history of the LiteLLM price file (21 monthly points, 2025-03 to 2026-11) | backfilled, re-runnable |
 | Serving precision, uptime, jurisdiction | OpenRouter public API | **weekly**, automated |
 | Second-source price check | LiteLLM vs OpenRouter, compared | weekly |
 | GPU purchase price | dated constants — no open feed exists | constant, dated |
@@ -160,23 +234,31 @@ so the public claim and the machine-readable one cannot drift apart.
 - **Fallback:** a bundled dated snapshot (`server/snapshot.json`) so the tool
   never shows a blank. Every result carries a visible **prices-as-of** date.
 
-### Measured price history — and why "~10×/year" is wrong
+### Reconstructed price history — and why "~10×/year" is wrong
 
 The tool used to repeat the industry line that inference prices fall ~10×/year.
 `server/backfill-history.js` recovers the real series from the price feed's own
 git history, and it does not support that claim:
 
-- **Fixed basket** (the same 19 models, Jan 2025 → Jul 2026): **0.98×/year.**
-  Per-model list prices are essentially *flat*. A model you picked 18 months ago
+- **Fixed basket** (the same 19 models, 2025-03 → 2026-11): **0.96×/year.**
+  Per-model list prices are essentially *flat*. A model you picked 20 months ago
   costs about what it cost then, and several rose.
-- **Cheapest available**: $0.100 → $0.040/1M, about **46%/year** — but that fall
+- **Cheapest available**: $0.100 → $0.050/1M, about **34%/year** — but that fall
   comes entirely from *cheaper new models arriving*, not from existing prices
-  dropping.
+  dropping. It is not even monotone: the minimum sat at $0.040 for eleven months
+  and *rose* to $0.050 when the model holding it left the feed.
 
-Those two rates differ by ~20× and mean different things. Which one applies to
-you depends on whether you actually re-platform every time something cheaper
+Those two rates differ by roughly 9× and mean different things. Which one applies
+to you depends on whether you actually re-platform every time something cheaper
 ships. Quoting the fast rate while staying on one model overstates the case
 against buying hardware — the Sovereign view now makes you pick.
+
+The window **slides**: the series is rebuilt from git each time, so old points
+drop off the front and these figures move with it. `GET /api/history` is the
+authoritative copy; the paper reads a pinned snapshot
+(`server/paper-price-history.json`, 2025-01 → 2026-09) which gives 0.95×/year and
+34%/year over the same 20-month span — a ratio of about 7×. Neither reading is
+anywhere near 10×/year.
 
 ### How models are priced
 
@@ -246,32 +328,49 @@ withdrawn or weakened.
   is flagged on the verdict rather than averaged away. 8 of 37 comparable models
   currently disagree at that threshold.
 
-## Run locally
+## Using it
+
+Three ways, in the order most people want them.
+
+**1. Hosted.** [plimsoll.onrender.com](https://plimsoll.onrender.com) — nothing to
+install. Free tier, so it sleeps after ~15 minutes idle and takes 30–50 seconds to
+wake.
+
+**2. Local**, for reading, testing or changing the calculations:
 
 ```bash
 npm install
-npm run build      # builds the React frontend to /dist
-npm start          # Express serves the API + frontend on :3001
-# open http://localhost:3001
+npm test           # ~0.5s, no network, no credentials
+npm start          # http://localhost:3001
 ```
 
-Dev with hot reload (two terminals):
+Dev with hot reload, two terminals:
 
 ```bash
 npm run dev:server   # Express API on :3001
-npm run dev:web      # Vite dev server on :5173 (proxies /api -> :3001)
+npm run dev:web      # Vite on :5173, proxies /api -> :3001
 ```
 
-## Deploy to Render
+**3. Your own instance**, if you want your own host or your own data cadence.
+`render.yaml` is a Blueprint — **New → Blueprint**, point it at your fork, deploy.
+A `Dockerfile` is there too, and it runs the test suite during build, so a green
+build proves the suite passes on a clean machine from the lockfile alone.
 
-This repo includes `render.yaml` (a Blueprint). One Web Service serves both the
-API and the built frontend.
+**Serving the app and running the data pipeline are separate.** An instance serves
+fine without ever refreshing a feed, and nothing about deploying it can spend money:
+the paid benchmark is `workflow_dispatch` only, needs a key you supplied, and needs
+an explicit `--yes`. The server contains no code path that can rent hardware.
 
-1. Push this repo to GitHub.
-2. In Render: **New → Blueprint**, pick the repo, and it reads `render.yaml`.
-   (Build: `npm install && npm run build`; Start: `npm start`. Render sets `PORT`.)
-3. Deploy. Free tier spins down after ~15 min idle (cold start ~30–50s); the
-   price feed re-fetches on demand when its 6h cache is stale, so no worker needed.
+Every environment variable is optional. The calculator, the tests and every table in
+the paper run from committed snapshots with no network at all.
+
+→ **[`docs/interfaces.md`](docs/interfaces.md)** for what this drives and every
+surface it reaches you through — web app, shareable artefacts, JSON API, agent skill,
+and the research artefacts underneath them all.
+
+→ **[`docs/deployment.md`](docs/deployment.md)** for environment variables, scheduled
+jobs, what will and will not run on your copy, the security posture, and how to verify
+a deployment computes what the paper claims.
 
 ## API (for other agents / programmatic use)
 
@@ -286,7 +385,7 @@ See [`SKILL.md`](./SKILL.md) for the agent-facing skill definition (also served 
 - `GET /api/compare?limit=10&…` — verdict + $/1M across the first N models
 - `GET /api/models` — open-model catalog with dimensions (size, context, license, modality, cutoff) and live in/out pricing with provider spread
 - `GET /api/frontier` — frontier closed-model prices (GPT / Claude / Gemini) from the feed
-- `GET /api/history` — measured price history: fixed-basket vs cheapest-available decline rates
+- `GET /api/history` — `derived` price history: fixed-basket vs cheapest-available decline rates
 - `GET /api/sources` — full provenance for every data layer, plus known gaps and credits
 - `GET /api/openrouter` — connector freshness, provider jurisdictions, and which models are served at more than one precision
 - `GET /api/gpus` — GPU catalog with **live** rental prices (min/median/max) and dated capex

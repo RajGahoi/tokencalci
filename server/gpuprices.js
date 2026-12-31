@@ -23,6 +23,7 @@ let cache = null
 // Catalog GPU id -> the gpu_name Vast reports. Names must match exactly.
 const VAST_NAMES = {
   rtx4090: 'RTX 4090',
+  rtx3090: 'RTX 3090',
   l40s: 'L40S',
   a100: 'A100 SXM4',
   h100: 'H100 SXM',
@@ -40,7 +41,7 @@ const round = (n) => Math.round(n * 1000) / 1000
 async function fetchOne(gpuName, signal) {
   const q = JSON.stringify({ limit: 300, gpu_name: { eq: gpuName }, rentable: { eq: true } })
   const res = await fetch(`${API}?q=${encodeURIComponent(q)}`, {
-    signal, headers: { 'User-Agent': 'tokencalci' }
+    signal, headers: { 'User-Agent': 'plimsoll' }
   })
   if (!res.ok) throw new Error(`vast ${res.status}`)
   const data = await res.json()

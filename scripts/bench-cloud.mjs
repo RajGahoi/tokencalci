@@ -32,39 +32,44 @@ const VAST = 'https://console.vast.ai/api/v0'
 const VAST_V1 = 'https://console.vast.ai/api/v1'
 
 const argv = process.argv.slice(2)
-if (argv.includes('--help') || argv.includes('-h')) {
+const DEFAULT_MAX_PRICE = 12
+const DEFAULT_MAX_MINUTES = 90
+
+if (argv.includes('--help')) {
   console.log(`Usage: node scripts/bench-cloud.mjs [options]
 
-Rent the cheapest suitable multi-GPU box, run benchmark-tp.mjs, and destroy it.
+Find a Vast.ai host and run the tensor-parallelism benchmark.
 
-Cost-safety flags:
-  --dry-run             Price matching offers and print the plan; rent nothing (no key needed)
-  --max-price <$/hr>    Hard ceiling in $/hr for the whole machine (default: 12)
-  --max-minutes <min>   Wall-clock budget before the instance is destroyed (default: 90)
-  --yes                 Required to actually rent an instance
+Cost controls:
+  --max-price <dollars>       Maximum hourly price for the whole machine (default $${DEFAULT_MAX_PRICE}).
+  --max-minutes <minutes>     Time budget before instance cleanup (default ${DEFAULT_MAX_MINUTES} minutes).
+  --yes                       Required to rent a machine with VAST_API_KEY.
+  --dry-run                   Search offers and estimate cost without renting.
+  --survey                    Show the cheapest available machine per GPU family without renting.
 
-Options:
-  --gpu <name>          Exact GPU filter (e.g. "A100 SXM4")
-  --min-vram <gb>       Minimum VRAM per GPU in GB (default: 40)
-  --gpus <n>            Number of GPUs (default: 8)
-  --model <id>          Model ID (default: Qwen/Qwen3-30B-A3B)
-  --precision <p>       Precision (default: fp8)
-  --tp <list>           Comma-separated TP sizes (default: 1,2,4,8)
-  --conc <list>         Comma-separated concurrency levels (default: 1,8,32,64,128,256)
-  --prompts <n>         Requests per cell (default: 200)
-  --run-minutes <min>   Sweep timeout on the box in minutes (default: 20)
-  --health-minutes <m>  Health-wait timeout in minutes (default: derived from run-minutes)
-  --disk <gb>           Disk size in GB (default: 120)
-  --model-gb <gb>       Estimated model weight size in GB (default: 61)
-  --image-gb <gb>       Estimated container image size in GB (default: 10)
-  --image <ref>         Container image (default: vllm/vllm-openai:latest)
-  --ref <git-ref>       Git ref to check out on the box (default: main)
-  --repo <url>          Git repository URL
-  --avoid <hosts>       Comma-separated host IDs to exclude
-  --submitter <name>    Attribution label (default: $BENCH_SUBMITTER)
-  -h, --help            Show this help message and exit`)
+Machine and benchmark options:
+  --gpu <name>                Require an exact GPU model name.
+  --gpus <count>              Required GPU count.
+  --min-vram <GB>             Minimum memory per GPU.
+  --disk <GB>                 Disk space to request.
+  --avoid <ids>               Comma-separated machine IDs to skip.
+  --model <name>              Model checkpoint to benchmark.
+  --precision <name>          Model serving precision.
+  --tp <sizes>                Comma-separated tensor-parallel sizes.
+  --conc <levels>             Comma-separated concurrency levels.
+  --prompts <count>           Minimum requests per benchmark cell.
+  --run-minutes <minutes>     Estimated benchmark runtime, excluding setup.
+  --health-minutes <minutes>  Time to wait for vLLM to become healthy.
+  --model-gb <GB>             Model weight size used in the download estimate.
+  --image-gb <GB>             Container image size used in the download estimate.
+  --image <name>              Container image to launch.
+  --repo <url>                Repository to clone on the rented machine.
+  --ref <git-ref>             Repository ref to check out.
+  --submitter <name>          Name recorded with the result (defaults to BENCH_SUBMITTER).
+  --help                      Show this help and exit.`)
   process.exit(0)
 }
+
 const flag = (n, d = null) => {
   const i = argv.indexOf(`--${n}`)
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : d
@@ -79,14 +84,14 @@ const CFG = {
   gpuName: flag('gpu', null),                   // optional exact filter, e.g. 'A100 SXM4'
   minVramGb: Number(flag('min-vram', 40)),      // per GPU; must fit the model at tp=1
   gpus: Number(flag('gpus', 8)),
-  maxPrice: Number(flag('max-price', 12)),      // $/hr for the whole machine
-  maxMinutes: Number(flag('max-minutes', 90)),
+  maxPrice: Number(flag('max-price', DEFAULT_MAX_PRICE)),
+  maxMinutes: Number(flag('max-minutes', DEFAULT_MAX_MINUTES)),
   model: flag('model', 'Qwen/Qwen3-30B-A3B'),
   precision: flag('precision', 'fp8'),
   tp: flag('tp', '1,2,4,8'),
   conc: flag('conc', '1,8,32,64,128,256'),
   ref: flag('ref', 'main'),
-  repo: flag('repo', 'https://github.com/brettleehari/tokencalci'),
+  repo: flag('repo', 'https://github.com/openplimsoll/plimsoll'),
   image: flag('image', 'vllm/vllm-openai:latest'),
   diskGb: Number(flag('disk', 120)),
   // Weights to pull before anything runs. The default model is ~61GB of bf16
@@ -139,7 +144,7 @@ const api = async (path, opts = {}) => {
     ...opts,
     headers: {
       'Content-Type': 'application/json',
-      'User-Agent': 'tokencalci-bench',
+      'User-Agent': 'plimsoll-bench',
       ...(KEY ? { Authorization: `Bearer ${KEY}` } : {}),
       ...(opts.headers || {})
     }

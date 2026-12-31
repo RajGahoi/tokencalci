@@ -2,7 +2,7 @@
 // opex, tokens/min capacity, self-host $/1M, and break-even vs that model's API
 // price. Everything here is a pure function of hwdata.js inputs + the settings.
 
-import { GPUS, PRECISIONS, kvArchFor } from './hwdata.js'
+import { GPUS, precisionProfile, kvArchFor, CAPEX_AS_OF } from './hwdata.js'
 import { throughputFor } from './throughput.js'
 
 const HOURS_MO = 720
@@ -70,9 +70,44 @@ export const VRAM_ASSUMPTIONS = {
   note: 'Workspace, collective buffers and fragmentation are assumed fractions, not measured. Collectives are charged only at tensor-parallel degree > 1, since a single-card replica runs none. Fragmentation excludes KV, because paged allocation exists to remove exactly that waste.'
 }
 
+// Residual value of owned hardware at the end of the amortisation window.
+//
+// DEFAULTS TO ZERO, WHICH IS WRONG, AND IS LEFT WRONG ON PURPOSE FOR NOW.
+//
+// `capex / amortMonths` writes an H100 down to nothing over 36 months. It is not
+// worthless at month 36 — there is an active second-hand market, and every
+// buy-vs-rent model outside this project carries a resale term. Charging the full
+// purchase price overstates the cost of owning on every figure here.
+//
+// It is also the mirror of a bias already disclosed: no cost of capital is
+// modelled, which flatters owning. Two opposite errors that partly cancel are worse
+// than either alone, because the total looks reasonable and neither is visible.
+//
+// So why zero? Because the honest fix changes the paper's published figures, and a
+// DOI'd document's numbers must not move because somebody picked a plausible
+// percentage on a Friday. Second-hand accelerator prices are volatile and depend on
+// generation, condition and timing; any default would be an `estimate` of ours
+// dressed as arithmetic.
+//
+// Zero is therefore the CONSERVATIVE and DISCLOSED position: it understates what
+// owning is worth, it is stated here rather than hidden in a division, and callers
+// who want to model resale can pass `residualPct`. Adopting a non-zero default is
+// tracked in #84 and wants the real-purchase evidence of #77.
+export const RESIDUAL_VALUE = {
+  pct: 0,
+  basis: 'estimate',
+  note: 'Owned hardware is amortised to zero, which understates its worth at end of term. Second-hand accelerator prices are real but volatile, so no default is asserted. Pass residualPct to model it.'
+}
+
+const clamp01 = (n) => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0)
+
 export function vramBreakdown(model, precision, serving = {}) {
   const { ctxTokens, concurrency, gpuVram } = { ...DEFAULT_SERVING, ...serving }
-  const prec = PRECISIONS.find((p) => p.id === precision) || PRECISIONS[0]
+  // precisionProfile is the same lookup this line used to inline, widened to see
+  // WEIGHT_FORMATS — bytes-per-weight read off real files for the quantisation formats
+  // people actually download, which run 12% to 42% heavier than `int4`'s nominal 0.5.
+  // Unknown ids still fall back to PRECISIONS[0], so nothing that worked changes.
+  const prec = precisionProfile(precision)
   const weights = model.params * prec.bytesPerParam            // GB (params in B)
   const kv = (kvBytesPerToken(model, precision, serving) * ctxTokens * concurrency) / 1e9
   const workspace = weights * VRAM_ASSUMPTIONS.workspaceFrac
@@ -124,8 +159,10 @@ export function gpusNeeded(model, gpu, precision, serving) {
 //
 // Now sourced from published benchmarks rather than a step function — see
 // throughput.js. The important behavioural change: this NO LONGER multiplies by
-// GPU count. Measured data shows tensor parallelism buys capacity to fit a model,
-// not speed, so eight GPUs deliver roughly what one does.
+// GPU count. Published benchmarks show aggregate throughput scaling far less than
+// GPU count, so eight GPUs deliver roughly what one does. Not "measured": the
+// anchors are third-party, and the no-GPU-count behaviour is the modelling
+// assumption §6 defends rather than a result this project ran (#35).
 export function aggTokPerSec(model, gpu, precision, numGpus) {
   return throughputFor({
     activeB: model.active,
@@ -239,9 +276,13 @@ export const PREFILL_SPEEDUP = { value: 10, basis: 'assumption' }
 //   concurrency       = peak requests/min x residency
 //
 // PER_STREAM_DECODE is an assumption: the tokens/sec a single user perceives.
-// ~30/s is a common interactive target. It cancels partially — a faster stream
-// frees the slot sooner — so the result is not hypersensitive to it, but it is
-// stated rather than buried.
+// ~30/s is a common interactive target, and it is load-bearing rather than robust.
+// Residency divides by it and nothing else in the chain does, so concurrency is
+// strictly proportional to 1/P: halve the assumed rate and the slots in flight
+// double, cost moves by roughly 22% and replica VRAM by about a third. An earlier
+// reading of this constant claimed the error largely took care of itself; §10 and
+// Appendix B-3b of the paper withdrew that, and the arithmetic above is why. If one
+// assumption in the memory model deserves an argument before the rest, it is this one.
 export const PER_STREAM_DECODE = { tokPerSec: 30, basis: 'assumption' }
 
 export function deriveConcurrency({ peakTokPerMin, avgTokensIn, avgTokensOut }) {
@@ -415,29 +456,96 @@ export function apiPricing(price, { monthlyTokens, outputShare, cacheHitPct = 0,
 
 // GPUs to MEET PEAK demand.
 //
-// Restructured once the benchmarks showed tensor parallelism does not add
-// throughput. You scale a serving fleet in two independent directions:
+// Restructured once the published benchmarks showed aggregate throughput scaling
+// far less than GPU count. You scale a serving fleet in two independent directions:
 //
-//   WIDTH    — GPUs per replica, set purely by VRAM fit. Splitting a model
-//              across more GPUs lets it fit; it does not make it faster.
-//   REPLICAS — full copies of the model. THIS is how throughput scales. Each
-//              replica adds its own tokens/sec and its own GPU bill.
+//   WIDTH    — GPUs per replica, set by VRAM fit. Splitting a model across more
+//              GPUs does make each user's tokens arrive faster, because decode is
+//              bandwidth-bound and the weight read is shared (§6, narrowed) — but
+//              the replica's AGGREGATE tokens/sec barely moves, so width is not
+//              how you serve more traffic.
+//   REPLICAS — full copies of the model. THIS is how aggregate throughput scales.
+//              Each replica adds its own tokens/sec and its own GPU bill.
 //
-// The old code grew a single fleet until it was fast enough, which silently
-// assumed width bought speed. It doesn't, and modelling it that way understated
-// the hardware a real deployment needs.
+// The old code grew a single fleet until it was fast enough, which silently assumed
+// width bought aggregate throughput. It does not, and modelling it that way
+// understated the hardware a real deployment needs.
+//
+// CONCURRENCY IS A PROPERTY OF THE FLEET, NOT OF EACH REPLICA.
+//
+// deriveConcurrency() answers "how many requests are in flight across the whole
+// deployment at peak". A request is in flight on exactly ONE replica, so its KV
+// is held once, by that replica. This code used to divide throughput across
+// replicas while charging every replica the FULL fleet concurrency, then
+// multiply the two together — so a two-replica fleet provisioned KV for twice
+// the requests that ever exist. The over-provisioning was proportional to the
+// replica count, and since replicas grow with demand, total GPUs grew with
+// demand squared.
+//
+// What a replica holds is the share routed to it: ceil(fleet concurrency /
+// replicas). That is a perfect-balance assumption — real load balancers skew,
+// and a replica that receives more than its share needs more KV than this gives
+// it. Stated here rather than modelled, and recorded in the assumption register.
+//
+// The sizing is a fixed point — GPUs per replica depends on how many requests a
+// replica holds, which depends on the replica count, which depends on how fast a
+// replica is. Today it settles after one step, because throughputFor() carries no
+// GPU-count term (that is §6's finding), so replicaTokMin does not move when the
+// replica is resized. It is written as a fixed point anyway so that it stays
+// correct if throughput ever gains such a term.
+//
+// The walk is capped, and a cap has to err in SOME direction. It errs HIGH. If
+// the passes run out while the last sizing still asks for more replicas than it
+// was sized at, the fleet is DEPLOYED at that larger, asked-for count rather than
+// at the smaller count it was sized at. Both of the resulting errors then point
+// the same way: each replica was sized to hold ceil(C/sized) requests, which is
+// MORE than the ceil(C/deployed) it would actually be routed, and the deployed
+// count covers peak demand by the definition of `needed`. Erring the other way
+// would print a fleet that cannot serve the traffic it is costed for, and a $/1M
+// computed from it would read as a bargain.
+const FLEET_FIXED_POINT_PASSES = 8
+
 export function gpusForDemand(model, gpu, precision, peakTokPerMin, serving) {
-  const gpusPerReplica = gpusNeeded(model, gpu, precision, serving)
-  const replicaTokMin = aggTokPerSec(model, gpu, precision, gpusPerReplica) * 60
-  const replicas = replicaTokMin > 0
-    ? Math.max(1, Math.ceil(peakTokPerMin / replicaTokMin))
-    : 1
+  const asked = { ...DEFAULT_SERVING, ...serving }.concurrency
+  const fleetConcurrency = Math.max(1, Number.isFinite(asked) ? asked : DEFAULT_SERVING.concurrency)
+  const sizeFor = (replicas) => {
+    const concurrencyPerReplica = Math.max(1, Math.ceil(fleetConcurrency / replicas))
+    const gpusPerReplica = gpusNeeded(model, gpu, precision, { ...serving, concurrency: concurrencyPerReplica })
+    const replicaTokMin = aggTokPerSec(model, gpu, precision, gpusPerReplica) * 60
+    const needed = replicaTokMin > 0
+      ? Math.max(1, Math.ceil(peakTokPerMin / replicaTokMin))
+      : 1
+    return { concurrencyPerReplica, gpusPerReplica, replicaTokMin, needed }
+  }
+
+  // The walk only ever goes up: giving a replica a smaller share of the
+  // concurrency can only make it smaller, and a smaller replica is never faster,
+  // so `needed` never falls as `sizedAt` rises.
+  let sizedAt = 1
+  let fleet = sizeFor(sizedAt)
+  for (let pass = 0; pass < FLEET_FIXED_POINT_PASSES && fleet.needed > sizedAt; pass++) {
+    sizedAt = fleet.needed
+    fleet = sizeFor(sizedAt)
+  }
+
+  const { concurrencyPerReplica, gpusPerReplica, replicaTokMin } = fleet
+  // Settled when the two agree. If they do not — the passes ran out — deploy the
+  // count the last sizing ASKED for, not the smaller one it was sized at, so the
+  // fleet still covers peak demand. See the note above on which way to err.
+  const replicas = Math.max(sizedAt, fleet.needed)
   const numGpus = gpusPerReplica * replicas
   return {
     numGpus,
     replicas,
     gpusPerReplica,
     replicaTokMin,
+    // What ONE replica was sized to hold. Where the sizing settled — which is
+    // every case the catalogue produces — this times `replicas` comes back to the
+    // concurrency that went in, give or take ceiling. Where it did not settle,
+    // `replicas` is the larger deployed count, so the product overshoots: the
+    // deliberate direction, since each replica is then routed less than it holds.
+    concurrencyPerReplica,
+    fleetConcurrency,
     floorVram: gpusPerReplica,
     gpusForTput: numGpus,
     perGpuTokMin: replicaTokMin / gpusPerReplica
@@ -459,6 +567,8 @@ export function gpusForDemand(model, gpu, precision, peakTokPerMin, serving) {
 export function modelEconomics(model, gpu, precision, opts) {
   const {
     mode, amortMonths, kwhCost, pue, overheadPct,
+    // Residual value at the end of the amortisation window. See RESIDUAL_VALUE.
+    residualPct = RESIDUAL_VALUE.pct,
     personnelMonthly = 0, spacePerKwMonth = 0,
     peakTokPerMin = 100000, dutyPct = 100, haFactor = 1,
     // Pricing shape: output share of tokens, plus the API-side discounts.
@@ -474,7 +584,6 @@ export function modelEconomics(model, gpu, precision, opts) {
   } = opts
   const serving = { ctxTokens, concurrency }
 
-  const vram = vramNeed(model, precision, serving)
   // The fleet does DECODE-EQUIVALENT work: prefill is cheaper per token and reused
   // prefixes are not prefilled at all. Billing is still on raw tokens, so the two
   // quantities are tracked separately rather than conflated.
@@ -482,8 +591,15 @@ export function modelEconomics(model, gpu, precision, opts) {
     inTokens: 1 - outputShare, outTokens: outputShare, prefixReuse
   })
   const peakWorkPerMin = peakTokPerMin * workFactor
-  const { numGpus: usableGpus, floorVram, replicas, gpusPerReplica, replicaTokMin } =
+  const { numGpus: usableGpus, floorVram, replicas, gpusPerReplica, replicaTokMin,
+          concurrencyPerReplica } =
     gpusForDemand(model, gpu, precision, peakWorkPerMin, serving)
+  // VRAM is a per-REPLICA figure, so it has to describe the replica the fleet was
+  // actually sized from — the one holding its share of the concurrency, not all of
+  // it. Reporting the fleet-concurrency footprint here would print a VRAM number
+  // that does not reconcile with numGpus.
+  const replicaServing = { ctxTokens, concurrency: concurrencyPerReplica }
+  const vram = vramNeed(model, precision, replicaServing)
   // Redundant/standby GPUs add cost but NOT usable capacity (HA for sovereign etc.)
   const numGpus = Math.ceil(usableGpus * haFactor)
   // Capacity expressed back in BILLABLE tokens, so it is comparable with demand.
@@ -492,7 +608,22 @@ export function modelEconomics(model, gpu, precision, opts) {
   const capex = (gpu.capex + (gpu.nodePerGpu || 0)) * numGpus
   const itKw = (gpu.powerW * numGpus) / 1000
 
-  const computeMonthly = mode === 'rent' ? gpu.rentHr * numGpus * HOURS_MO : capex / amortMonths
+  // AMORTISE THE DEPRECIATION, NOT THE PURCHASE PRICE.
+  //
+  // This was `capex / amortMonths`, which writes an H100 down to zero over 36
+  // months. It is not worthless at month 36 — there is a second-hand market and
+  // every buy-vs-rent model outside this project carries a resale term. Charging
+  // the full purchase price overstated the cost of owning on every estimate this
+  // project has produced.
+  //
+  // It is also the mirror of a bias already disclosed: no cost of capital is
+  // modelled, which flatters owning. Two opposite errors that partially cancel are
+  // worse than either alone, because the total looks reasonable and neither shows.
+  // Fixing one and declaring the other is the honest state.
+  const residual = mode === 'own' ? capex * clamp01(residualPct) : 0
+  const computeMonthly = mode === 'rent'
+    ? gpu.rentHr * numGpus * HOURS_MO
+    : (capex - residual) / amortMonths
   const powerMonthly = mode === 'rent' ? 0 : itKw * pue * HOURS_MO * kwhCost
   const spaceMonthly = mode === 'rent' ? 0 : itKw * spacePerKwMonth
   const baseOpex = computeMonthly + powerMonthly + spaceMonthly + personnelMonthly
@@ -541,6 +672,11 @@ export function modelEconomics(model, gpu, precision, opts) {
       : null
   // Kept so the UI can explain WHY there is no break-even rather than just omitting it.
   const breakEvenExceedsCapacity = breakEvenTokensPerDay === null && isFinite(rawBreakEvenTokensPerDay)
+  // What the fleet costs to RUN, with the amortised purchase and the overhead
+  // charged on it taken back out. Returned as well as used: the budget page needs
+  // exactly this number to charge capex once, and a second surface re-deriving it
+  // from `breakdown` by an algebraically identical formula is how two surfaces
+  // silently drift apart.
   const opexExCapex = selfHostMonthly - (mode === 'own' ? breakdown.compute + breakdown.compute * (overheadPct / 100) : 0)
   const monthlySaving = apiMonthly - opexExCapex
   // Same defect class as breakEvenTokensPerDay: a payback longer than the
@@ -552,10 +688,33 @@ export function modelEconomics(model, gpu, precision, opts) {
 
   return {
     vram, numGpus, usableGpus, floorVram, capacityTokMin, capex,
-    vramDetail: vramBreakdown(model, precision, serving),
+    // The date of the purchase prices this capex is built from, returned beside the
+    // figure rather than left for a surface to look up. Every other price here has a
+    // feed; capex has none, so hwdata.js says in as many words that it must not be
+    // presented as live — and a surface holding a dated capex and no date reaches
+    // for whichever date is in scope, which on the budget page was the LiteLLM
+    // model-price feed's. A label and the number it labels have to come off the same
+    // object (docs/architecture.md §3). It falls back to the catalogue's own date
+    // only because that catalogue is where an undated `gpu.capex` came from too.
+    capexAsOf: gpu.capexAsOf || CAPEX_AS_OF,
+    residual, residualPct: mode === 'own' ? clamp01(residualPct) : 0,
+    vramDetail: vramBreakdown(model, precision, replicaServing),
     workFactor,            // decode-equivalent work per billable token
-    prefixReuse, ctxTokens, concurrency,
+    // `concurrency` is the fleet-wide figure that went in; `concurrencyPerReplica`
+    // is the share one replica holds, and is what vram/vramDetail describe.
+    prefixReuse, ctxTokens, concurrency, concurrencyPerReplica, replicas, gpusPerReplica,
     selfHostMonthly, apiMonthly, monthlyTokens, fleetUtil, breakdown,
+    // selfHostMonthly with the amortised purchase — and the overhead levied on
+    // that share — taken back out: what the fleet costs to RUN once the hardware
+    // is paid for. It is computed above for the payback figure, and returned
+    // because any surface that charges capex on day one needs exactly this number
+    // for the month. A second surface rebuilding it from `breakdown`, even by an
+    // identical formula, is how two surfaces drift apart. See #89.
+    opexExCapex,
+    // The window the purchase is written down over, and therefore the span this
+    // fleet is assumed to last. A horizon longer than it is a horizon in which the
+    // hardware has to be bought again, which nothing here models.
+    amortMonths,
     selfHostPer1M, apiPer1M,
     api,                    // full API-side detail: list vs effective, cache, batch
     breakEvenDuty,          // duty (0..1); if >1, self-host never wins even at 100% duty

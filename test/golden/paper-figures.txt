@@ -1,8 +1,8 @@
-PAPER FIGURES — tokencalci
+PAPER FIGURES — plimsoll
 prices as of 2026-10-01 · GPU feed 2026-10-01 · openrouter snapshot 2026-11-29
 workload: 200,000 req/day, 2000 in / 500 out,
 peakiness 3 => 1,041,667 tok/min peak, 33.3% duty
-hardware: H100 80GB @ $2.4/hr (constant), capex $28000, 36mo amortisation
+hardware: H100 80GB @ $2.403/hr (live), capex $28000, 36mo amortisation
 staffing $3000/mo · overhead 15% · HA 1x · duty from traffic shape
 
 ──────────────────────────────────────────────────────────────────────────────
@@ -21,7 +21,7 @@ loaded = what you actually pay at this workload. These are different quantities.
 fp16 reference (the unquantised footprint, NOT a deployment):
   Qwen3 30B-A3B          2 TPT     98GB    3.07× loaded
   Gemma 4 31B            2 TPT    144GB    3.13× loaded
-  Llama 3.3 70B          4 TPT    254GB    4.05× loaded
+  Llama 3.3 70B          4 TPT    254GB    3.28× loaded
   gpt-oss-120b           4 TPT    300GB    4.05× loaded
   DeepSeek V3.2         21 TPT   1627GB    9.79× loaded
 
@@ -71,7 +71,7 @@ medians taken over KEYS not providers: 22/32 models have more keys than provider
 TABLE 5 — what moves the needle on release day, across the catalogue
 
 catalogue size: 55
-  fits on ONE H100 80GB at served precision : 21  (38%)
+  fits on ONE H100 80GB at served precision : 20  (36%)
   fleet size differs from the fp16 estimate  : 17
   no live provider match (self-host by default): 6
   serving-precision basis: {"observed":18,"estimate":35,"published":2}
@@ -110,10 +110,10 @@ Interactive chat       2000    20%   138     0.343     3   $0.51    2.0x  neoclo
 RAG / search           8000    35%    31     0.123     3   $0.51    2.4x  neocloud
 Agentic / tool loops  16000    70%    23     0.076     3   $0.51    2.4x  neocloud
 Coding assistant      12000    50%    77     0.200     5   $0.69    3.0x  neocloud
-Reasoning / long generation  6000    15%   351     0.750    20   $2.09    6.0x  neocloud
+Reasoning / long generation  6000    15%   351     0.750    12   $1.34    3.9x  neocloud
 Batch / offline        3000    25%    39     0.260     2   $0.42    1.7x  neocloud
 
-spread across shapes: 1.7x to 6.0x (3.5x apart) — same model, same volume, same hardware.
+spread across shapes: 1.7x to 3.9x (2.2x apart) — same model, same volume, same hardware.
 The workload shape moves the answer more than the model choice does.
 
 

@@ -37,26 +37,28 @@ const OUT_DIR = join(ROOT, 'data', 'benchmarks')
 
 // ---- arguments ---------------------------------------------------------------
 const argv = process.argv.slice(2)
-if (argv.includes('--help') || argv.includes('-h')) {
+
+if (argv.includes('--help')) {
   console.log(`Usage: node scripts/benchmark-tp.mjs [options]
 
-Run the tensor-parallelism x concurrency throughput sweep and save results to data/benchmarks/.
+Measure throughput across tensor-parallel sizes and request concurrency levels.
 
-Options:
-  --model <id>          Model ID (default: Qwen/Qwen3-30B-A3B)
-  --precision <p>       Precision (default: fp8)
-  --tp <list>           Comma-separated TP sizes (default: 1,2,4,8)
-  --conc <list>         Comma-separated concurrency levels (default: 1,8,32,64,128,256)
-  --input <tokens>      Prompt length in tokens (default: 512)
-  --output <tokens>     Generation length in tokens (default: 512)
-  --prompts <n>         Requests per cell (default: 200)
-  --health-minutes <m>  Minutes to wait for server health (default: 45)
-  --port <n>            Local vLLM server port (default: 8765)
-  --warmup <n>          Warmup requests per cell (default: 20)
-  --dry-run             Validate the sweep plan without starting GPUs
-  -h, --help            Show this help message and exit`)
+  --model <name>              Model checkpoint to benchmark.
+  --precision <name>          Serving precision (fp16, bf16, fp8, int4, or awq).
+  --tp <sizes>                Comma-separated tensor-parallel sizes.
+  --conc <levels>             Comma-separated concurrency levels.
+  --input <tokens>            Input length per request.
+  --output <tokens>           Output length per request.
+  --prompts <count>           Minimum requests per benchmark cell.
+  --max-len <tokens>          Maximum context length configured in vLLM.
+  --health-minutes <minutes>  Time to wait for vLLM to become healthy.
+  --port <port>               Local port for the vLLM server.
+  --warmup <count>            Warm-up requests for each tensor-parallel server.
+  --dry-run                   Print and validate the sweep plan without running it.
+  --help                      Show this help and exit.`)
   process.exit(0)
 }
+
 const flag = (name, fallback = null) => {
   const i = argv.indexOf(`--${name}`)
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : fallback
@@ -320,6 +322,15 @@ async function main() {
   const name = `${out.measuredAt}-${stamp}-${(env.gpuName || 'unknown').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${CFG.model.split('/').pop().toLowerCase()}.json`
   const path = join(OUT_DIR, name)
   writeFileSync(path, JSON.stringify(out, null, 2) + '\n')
+  // Keep vLLM logs when the sweep fails; remove them only after the result is saved.
+  for (const tp of CFG.tp) {
+    const log = join(OUT_DIR, `vllm-tp${tp}.log`)
+    try {
+      if (existsSync(log)) unlinkSync(log)
+    } catch (e) {
+      console.warn(`Could not remove ${log}: ${e.message}`)
+    }
+  }
 
   // ---- the two findings, printed where you cannot miss them ------------------
   console.log('\n' + '─'.repeat(78))

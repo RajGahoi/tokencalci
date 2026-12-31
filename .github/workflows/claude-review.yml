@@ -1,0 +1,196 @@
+# Claude reviews pull requests, and answers when mentioned.
+#
+# WHAT THIS CANNOT DO. It does not inherit any prior conversation. Each run starts
+# cold and reads only the repository, so the project knowledge lives in
+# .github/REVIEW.md — a list of traps that have each already cost this project
+# something — plus CLAUDE.md, CONTRIBUTING.md and docs/. If a review misses
+# something it should have caught, the durable fix is to add it to REVIEW.md rather
+# than to re-explain it in a comment that the next run will not see.
+#
+# FORK PULL REQUESTS. Both outside contributions so far came from forks, and
+# SPEND IS DRIVEN BY STRANGERS, deliberately and with one limit.
+#
+# `pull_request` is open to forks on purpose: reviewing a newcomer's first PR is
+# the entire point, and a review they cannot trigger is a review that never runs.
+# That is a bounded cost — one run per PR opened, and the concurrency group stops
+# a push storm stacking runs.
+#
+# `issue_comment` is NOT open, and that is the difference. Without an author check
+# any GitHub account could comment "@claude" on any issue, any number of times, and
+# bill it to this project. Comment triggers are therefore restricted to people who
+# already have write access. A contributor who wants another look asks, and a
+# maintainer re-triggers it.
+#
+# `allow_fork_prs` defaults to false — so without it set, this would skip exactly
+# the pull requests worth reviewing. It is enabled, with the safeguards that makes
+# necessary:
+#
+#   - `restrict_untrusted_prs` stays at its default (true), so on a PR from an
+#     author without write access Claude will not run package managers, test
+#     runners or interpreters from the checkout.
+#   - permissions are read-only on contents. This job comments; it never pushes.
+#   - no secret other than the Anthropic key is in scope, and the action scrubs
+#     known secrets from subprocess environments.
+#
+# A pull request's contents are untrusted input. Treat a review as advice, not a
+# gate: nothing here is a required check, and a human still merges.
+#
+# COST. Every run spends Anthropic API tokens. `pull_request` is restricted to
+# opened/ready_for_review so that pushing ten commits to a branch does not trigger
+# ten reviews; ask for a re-review with @claude when you want one.
+name: Claude review
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+# Two pushes in quick succession should not race two reviews onto the same PR.
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  # WHY THIS JOB EXISTS AT ALL: `jobs.<id>.if` cannot see the `secrets` context.
+  # GitHub does not expose it there, and a reference to it does not evaluate to
+  # empty — the workflow fails to parse, so every push and every pull request got a
+  # 0s startup failure for a check that had never run once. That is the same "always
+  # red" failure the note below is about, arriving by a different door.
+  #
+  # Secrets ARE readable from a step, so the gate is read here into a plain output
+  # and the review job keys off that. Everything that can be decided without the
+  # secrets context stays on this job's `if`, so a drive-by comment on an unrelated
+  # issue still starts no runner.
+  #
+  # Skip bots, skip comments that are not addressed to Claude, before spending
+  # anything. The action checks the trigger phrase too, but filtering here avoids
+  # starting a runner at all.
+  #
+  # The bot exclusion is not an optimisation. Without it the action reaches the
+  # actor check and ERRORS — "Workflow initiated by non-human actor: dependabot"
+  # — so every single Dependabot pull request carries a red X for a review nobody
+  # wanted. A permanently-failing check on routine PRs is how a repository teaches
+  # everyone to ignore its Actions tab, which this project has already written
+  # down as a thing to avoid (see dependabot-auto-merge.yml and keep-warm.yml).
+  # A dependency bump does not need a code review; a person reads the major ones.
+  preflight:
+    if: |
+      github.actor != 'dependabot[bot]' &&
+      github.event.sender.type != 'Bot' &&
+      (github.event_name == 'pull_request' ||
+       (contains(github.event.comment.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      configured: ${{ steps.credential.outputs.configured }}
+    steps:
+      - name: Is a credential configured
+        id: credential
+        env:
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -n "$OAUTH_TOKEN" ] || [ -n "$API_KEY" ]; then
+            echo 'configured=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'configured=false' >> "$GITHUB_OUTPUT"
+            echo 'No Anthropic credential is configured, so the review is skipped.'
+          fi
+
+  review:
+    needs: preflight
+    # The secret check is first and it is not an optimisation. With neither token
+    # set the action does not no-op — it ERRORS, so every pull request from every
+    # contributor carries a failing `review` check for a review that was never
+    # configured to run. #67 arrived clean, signed off, passing all eleven other
+    # checks, and still showed red.
+    #
+    # A check that is always red is worse than no check: it trains everyone to
+    # ignore the list, which is the exact failure this repository has already
+    # written down twice (dependabot-auto-merge.yml, keep-warm.yml). Skipped is
+    # honest. Red is a lie about the state of the branch.
+    #
+    # Everything else this used to test is on `preflight`, and a skipped `preflight`
+    # skips this job too.
+    if: needs.preflight.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    # A REVIEW THAT BREAKS IS OUR PROBLEM, NOT THE CONTRIBUTOR'S.
+    #
+    # This job depends on things that have nothing to do with the branch it is
+    # reviewing: an API token we may have let expire, a rate limit we hit, an
+    # upstream outage, a prompt we got wrong. When any of those fail, the old
+    # behaviour was a red X on someone else's pull request — telling them their
+    # work is broken when ours is.
+    #
+    # #67 showed that exactly: one file, signed off, eleven checks green, and a
+    # failing `review` because we had not configured a token.
+    #
+    # So this job never fails the pull request. If the review runs and finds
+    # problems it says so in a comment, which is where review belongs; if the
+    # review itself falls over, that is an annotation on our side and the branch
+    # keeps whatever status its real checks gave it. Reviews are advice. Advice
+    # that cannot be delivered is not a defect in the thing being reviewed.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the review needs history to see what moved
+
+      - name: Review
+        id: review
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        with:
+          # Two ways to authenticate, and the cheaper one first. An OAuth token
+          # from `claude setup-token` bills against an existing Claude subscription;
+          # an API key bills per token. If you already pay for Claude, the
+          # subscription route costs nothing extra per review.
+          #
+          # Whichever secret is set wins. Setting neither makes the job a no-op,
+          # which is the current state and is fine — reviews are advice, not a gate.
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          allow_fork_prs: 'true'
+          prompt: |
+            Review this pull request for the plimsoll repository.
+
+            Read `.github/REVIEW.md` first and apply it. It lists ten traps specific
+            to this project, each of which has already caused a real failure here —
+            committed data snapshots breaking CI on unrelated arithmetic, the app
+            repeating a claim the paper retracted, a validation script reporting a
+            confirmation it could not have earned, a harness returning a cloned
+            historical result as a fresh measurement. Generic review advice is not
+            what is needed; those traps are.
+
+            Also read CLAUDE.md for what the project is for, and CONTRIBUTING.md for
+            the conventions.
+
+            Report only findings you can point at a line for. If the change is clean,
+            say so briefly rather than inventing something — a review that always
+            finds three things teaches people to ignore it.
+
+            Do not comment on formatting, import order, or anything a linter catches.
+
+            Where the problem is in this repository rather than in the contribution,
+            say so plainly. That distinction is what made an earlier contributor's
+            pull request mergeable instead of abandoned: their code was fine and the
+            CI failure was our own reproducibility hole.
+
+      - name: Say plainly if the review could not run
+        if: steps.review.outcome == 'failure'
+        run: |
+          echo "::warning title=Review did not run::The automated review failed for a reason on OUR side — token, rate limit, upstream or prompt. It is NOT a problem with this pull request, and this job has not changed the branch's status. Check the other checks for that."
+          echo "The review step failed. This is a maintainer-side problem."
+          echo "Deliberately not failing the pull request: see the comment on this job."

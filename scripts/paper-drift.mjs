@@ -28,21 +28,23 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const GOLDEN = join(ROOT, 'test', 'golden', 'paper-figures.txt')
 
 const argv = process.argv.slice(2)
-if (argv.includes('--help') || argv.includes('-h')) {
+const DEFAULT_THRESHOLD = 5
+
+if (argv.includes('--help')) {
   console.log(`Usage: node scripts/paper-drift.mjs [options]
 
-Compare published paper figures against live price feeds without modifying pinned data.
+Compare the paper's published figures with figures regenerated from live feeds.
 
-Options:
-  --json               Print machine-readable JSON report
-  --out <prefix>       Write both <prefix>.txt and <prefix>.json from one run
-  --threshold <pct>    Drift threshold percentage (default: 5)
-  -h, --help           Show this help message and exit`)
+  --json                 Print the report as JSON instead of text.
+  --out <prefix>         Also save reports as <prefix>.txt and <prefix>.json.
+  --threshold <percent>  Report changes at or above this threshold (default ${DEFAULT_THRESHOLD}%).
+  --help                 Show this help and exit.`)
   process.exit(0)
 }
+
 const asJson = argv.includes('--json')
 const ti = argv.indexOf('--threshold')
-const THRESHOLD = ti >= 0 ? Number(argv[ti + 1]) : 5   // percent
+const THRESHOLD = ti >= 0 ? Number(argv[ti + 1]) : DEFAULT_THRESHOLD
 // --out writes both forms from ONE regeneration. Running the script twice to get the
 // text and the JSON costs two passes over the live feeds and can return two different
 // answers if a price moves in between, which is a confusing thing to put in an issue.

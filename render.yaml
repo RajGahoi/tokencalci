@@ -1,19 +1,191 @@
-# Render Blueprint — one Web Service serves both the API and the built frontend.
-# Deploy: push this repo to GitHub, then in Render "New > Blueprint" and point it here.
+# Render Blueprint — two Web Services from this one repo.
+#
+#   plimsoll.onrender.com    the application
+#   tokencalci.onrender.com  a forwarder that 301s to it, and nothing else
+#
+# Deploy: in Render, "New > Blueprint" and point it at this repo.
+#
+# WHY THERE ARE TWO. The service name sets the hostname, and
+# tokencalci.onrender.com is printed in a paper that carries a DOI — a document
+# that cannot be edited after the fact. Renaming the service frees that subdomain
+# and every published link dies quietly. Render has no cross-hostname redirect rule,
+# so the forwarder is a real service: same repo, same code, REDIRECT_TO set, which
+# is the only thing that makes it behave differently (see server/index.js).
+#
+# ★ THE SECOND SERVICE IS CALLED `tokencalci` ON PURPOSE. ★
+# That string is not a stale brand name, it is the legacy HOSTNAME, and it is the
+# whole reason the service exists. The project-wide rename
+# (scripts/rename-namespace.mjs) rewrote it to `plimsoll`, which left the blueprint
+# with two services of the same name and a forwarder pointed at itself. Anything
+# that rewrites names in bulk has to leave this one alone.
+#
+# DO NOT delete the forwarder. Its job is that old links keep working, and the cost
+# of being wrong about that is invisible: a 404 nobody reports.
+#
+# ORDER OF OPERATIONS:
+#   1. land this file with REDIRECT_TO still commented out (it is, below)
+#   2. let Render create `plimsoll`; wait for plimsoll.onrender.com/api/health = 200
+#   3. only then uncomment REDIRECT_TO **and** switch the forwarder to the no-build
+#      command — together, as one change, because a service may skip the build only
+#      once something else is serving the page
+#
+# THESE SERVICES ARE BLUEPRINT-MANAGED, and this file created the second one.
+#
+# This comment has been wrong twice; the sequence below is what the evidence
+# actually supports, and it is recorded in full because the wrong versions are the
+# kind a future reader would act on.
+#
+#   1. The commit that introduced this two-service file was pushed BEFORE the
+#      repository transfer, while Render's GitHub connection still worked. Render
+#      synced it: created `plimsoll` with the full build command, and applied the
+#      then-current no-build command to `tokencalci`.
+#   2. So plimsoll.onrender.com came up complete — /, /index.html and /og.png all
+#      200, dist present — and tokencalci.onrender.com lost dist/ and began serving
+#      404 on every page while its API answered 200 throughout.
+#   3. The transfer to openplimsoll then broke Render's authorisation. Nothing has
+#      deployed since. Both services still serve the pre-rename commit, which is
+#      why /SKILL.md on BOTH hosts still says `tokencalci.onrender.com`.
+#
+# The middle claim was briefly retracted on the grounds that the live code predated
+# the rename, so this file could not have been applied. That inference was wrong:
+# pre-rename code is exactly what a deploy from the pre-transfer commit looks like,
+# and it is equally consistent with the blueprint having been applied. One
+# observation, two explanations, and the retraction picked the wrong one.
+#
+# What settles it is that `plimsoll` EXISTS and serves a full build. Nothing else
+# created it.
+#
+# WHY PUSHES DO NOT AUTO-DEPLOY, diagnosed 2026-12-12.
+#
+#   $ gh api /orgs/openplimsoll/installations -q .total_count
+#   0
+#
+# Render's GitHub App is installed on the PERSONAL account, not on the org. The
+# repository used to be brettleehari/tokencalci, which that installation covered,
+# so auto-deploy worked. It is now openplimsoll/plimsoll, and an org is a separate
+# installation target that nothing is installed on.
+#
+# This is why a MANUAL sync works and a push does not. The manual path uses stored
+# OAuth credentials, which still authorise reading the repo. Auto-deploy needs the
+# App to RECEIVE a push webhook for that repository, and no installation means no
+# delivery. Nothing is misconfigured on the Render side and autoDeploy was never off.
+#
+# RESOLVED 2026-12-12. The Render App was installed on the openplimsoll
+# organisation and granted this repository:
+#
+#   $ gh api /orgs/openplimsoll/installations -q .total_count
+#   1        # app: render, repository_selection: all
+#
+# Kept rather than deleted because the symptom was genuinely confusing — a manual
+# sync succeeding while pushes did nothing looks like a Render fault, and it is
+# not. If auto-deploy ever stops again, check that count before anything else.
+#
+# The same thing will happen to any service wired to a repository that moves
+# between a user and an organisation. The Render account does not change; the
+# repository's owner does, and the installation does not follow it.
 services:
+  # ── The application ────────────────────────────────────────────────────────────
   - type: web
-    # DO NOT RENAME. This service name determines the deploy hostname
-    # (tokencalci.onrender.com), which is printed in a paper that now carries a
-    # DOI. Changing it breaks every published link.
-    name: tokencalci
+    name: plimsoll
     runtime: node
-    plan: free
-    # --include=dev is required: vite/react are devDependencies (they are bundled
-    # into dist at build time and not needed at runtime), and Render's Node runtime
-    # defaults NODE_ENV=production, which would otherwise skip them and fail the build.
+    # Stated rather than relying on the default, because the default is invisible
+    # and this is the setting people look for first when a push does not deploy.
+    #
+    # It is NOT what was wrong in December 2026. autoDeploy was already on; the
+    # pushes were never reaching Render at all. See the header.
+    autoDeploy: true
+    # starter, NOT free, and this line is load-bearing.
+    #
+    # A connected Blueprint is the source of truth for the fields it declares, so
+    # `plan: free` here silently reverts an upgrade made in the dashboard. The
+    # upgrade was paid for and then undone by the next sync.
+    #
+    # Paid also means no sleep, which is why keep-warm.yml is disabled: it existed
+    # to stop a free instance sleeping, and spending two services' worth of free
+    # hours to avoid a cold start is what suspended the account in the first place.
+    plan: starter
+    # --include=dev is required: vite/react are devDependencies (bundled into dist
+    # at build time, not needed at runtime), and Render's Node runtime defaults
+    # NODE_ENV=production, which would skip them and fail the build.
     buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
         value: "20"
+      # ONE hop, because Render terminates TLS and puts exactly one proxy in front of
+      # this service. server/index.js defaults to 0 — trust no forwarded address —
+      # since that is the only safe assumption for a deployment it knows nothing
+      # about, and a directly-exposed container that trusted one hop would key every
+      # per-IP limit on a header the caller writes (#101). The topology is known HERE,
+      # so it is declared HERE.
+      #
+      # Render APPENDS the connecting address, so hop 1 counted from the right is the
+      # entry Render wrote and the only one a client cannot choose. If a CDN or WAF is
+      # ever put in front of this service, this number goes up by exactly that many
+      # hops; raising it on a guess gives the caller back the key.
+      #
+      # Removing this line does not open the bypass — it closes the limiter onto the
+      # whole internet instead, since every visitor would then key as Render's proxy
+      # and share one 240/minute bucket. The startup log prints which of the two is in
+      # force; see `trust proxy:` in the deploy log.
+      - key: TRUST_PROXY
+        value: "1"
+      # THE ONE DEPLOYMENT THAT OPTS IN, SAID OUT LOUD.
+      #
+      # Analytics is off by default everywhere else — in the server, in the image,
+      # and in the built page — because `docker run plimsoll` used to contact a third
+      # party on the strength of NODE_ENV alone, which is not consent from whoever
+      # ran it. This service is the project's own public host, the counter is the
+      # maintainer's, and the dashboard behind it is the evidence /stats publishes,
+      # so here the answer is yes and it is written down.
+      #
+      # Render exposes service variables to the build as well as the run, which is
+      # what makes one key enough: the build stamps the page's script tag in
+      # (scripts/goatcounter-tag.mjs) and the server forwards the markdown and API
+      # surfaces that tag cannot see (server/analytics.js).
+      #
+      # Delete this line and the hosted site stops counting. That is the correct
+      # cost of a default that errs towards sending nothing.
+      - key: GOATCOUNTER_ENABLE
+        value: "1"
+      # Deliberately absent: REDIRECT_TO. If it were ever set here the site would
+      # forward to itself. server/index.js refuses to redirect to its own hostname,
+      # but not setting it is the real guard.
+
+  # ── The forwarder, for every link published under the old name ────────────────
+  - type: web
+    name: tokencalci
+    runtime: node
+    autoDeploy: true
+    plan: free
+    # Free and ASLEEP on purpose. A sleeping instance bills almost nothing; this
+    # only wakes when somebody follows an old link, pays one cold start, and gets
+    # redirected. That is the right trade for links that are printed in a DOI'd
+    # paper and can never be edited.
+    #
+    # keep-warm must stay disabled against this service. Holding two instances
+    # permanently awake on a 750-hour allowance is what caused the suspension.
+    #
+    # No build. The redirect middleware runs before static handling, so dist/ is
+    # never read, and skipping vite means a frontend build break cannot take the
+    # forwarder down with it. Flipped together with REDIRECT_TO below, because a
+    # service may skip the build only once something else serves the page — and
+    # plimsoll now does.
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    # Must stay /api/health, which server/index.js exempts from redirecting. If this
+    # path 301'd, Render could mark the service unhealthy and stop it — deleting the
+    # only reason it exists.
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      # Deliberately absent: TRUST_PROXY, which the service above sets to 1. This one
+      # is behind the same single Render proxy, but the redirect middleware runs ahead
+      # of every rate limiter, so the only request here that ever reaches one is the
+      # health check this file exempts — and 240/minute of health checks from one key
+      # is not a limit anyone meets. Nothing keyed on an address is in play, so there
+      # is nothing to get right, and a value nobody needs is a value nobody maintains.
+      - key: REDIRECT_TO
+        value: plimsoll.onrender.com

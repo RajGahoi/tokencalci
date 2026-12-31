@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { GPUS, PRECISIONS, pricedGpus, pricedModels, servingPrecisionFor } from './hwdata.js'
-import { modelEconomics, deriveWorkload, apiPricing, decomposeCost, fmtGB,
-         WORKLOAD_SHAPES, deriveConcurrency } from './hwcalc.js'
+import { modelEconomics, apiPricing, decomposeCost, fmtGB, WORKLOAD_SHAPES } from './hwcalc.js'
+import { calculateEstimate } from './estimate.js'
 import { frontierModels } from './pricing.js'
 import Decomposition, { Levers } from './Decomposition.jsx'
 import Thesis from './Thesis.jsx'
@@ -18,41 +18,20 @@ import HardwareDB from './HardwareDB.jsx'
 import Sovereign from './Sovereign.jsx'
 import Catalog from './Catalog.jsx'
 import Sources from './Sources.jsx'
+import { decodeEstimateSearch, encodeEstimateSearch } from './urlState.js'
+import { buildShareLinks } from './shareLinks.js'
+import { estimateSummary, estimateMarkdown } from './estimateExport.js'
 
 // NOTE FOR ANYONE EDITING THIS FILE. It contains several sibling components
-// (Top10Chart, CostDutyChart, PriceProvenance, FrontierCompare) plus these two
-// module-level helpers. Three separate times, a value has been moved from module
+// (Top10Chart, CostDutyChart, PriceProvenance, FrontierCompare) plus module-level
+// export helpers. Three separate times, a value has been moved from module
 // scope into Decide()'s state while a sibling kept referencing the old name. Vite
 // builds it clean and the page renders BLANK with a ReferenceError at runtime.
 // If you change what Decide() owns, grep this whole file for the name and pass it
 // as a prop — and load the page before pushing, because the build will not tell you.
-//
-// Export helpers. A calculator whose answer cannot leave the page is a toy —
-// the estimate has to survive into a doc, a ticket, or a budget conversation.
-function estimateSummary({ model, e, mode, monthlyTokens, dutyPct, peakTokPerMin, feed, precision, precisionBasis, sovereign }) {
-  // Under a data-residency constraint the neocloud is not an option, so the cheaper
-  // number is not the answer. Exporting "Neocloud API" on this path contradicted the
-  // verdict on screen and put the forbidden option into the user's board deck.
-  const winner = sovereign
-    ? 'Self-host — required by data residency'
-    : e.selfHostMonthly < e.apiMonthly ? 'Self-host' : 'Neocloud API'
-  return [
-    `${model.label} — ${winner}`,
-    ``,
-    `Workload: ${compact(peakTokPerMin)} tok/min peak, ${dutyPct.toFixed(0)}% duty, ${compact(monthlyTokens)} tokens/month`,
-    `Self-host (${mode}): ${money(e.selfHostMonthly)}/mo · ${e.numGpus}x H100 · $${e.selfHostPer1M.toFixed(2)}/1M`,
-    `Neocloud API:       ${money(e.apiMonthly)}/mo · $${e.apiPer1M.toFixed(3)}/1M effective`,
-    `Break-even:         ${e.breakEvenDuty > 1 ? 'never' : (e.breakEvenDuty * 100).toFixed(0) + '% duty'}` +
-      (Number.isFinite(e.breakEvenTokensPerDay) ? ` (~${compact(e.breakEvenTokensPerDay)} tokens/day)`
-        : e.breakEvenExceedsCapacity ? ' (no volume this fleet can serve reaches it)' : ''),
-    ``,
-    `Prices as of ${feed?.asOf || 'unknown'}. Served at ${precision}${precisionBasis ? ` (${precisionBasis})` : ''}. Throughput is fitted to third-party vLLM benchmarks (see: where every number comes from).`,
-    `tokencalci`
-  ].join('\n')
-}
 
 function downloadEstimate(ctx) {
-  const { model, e, mode, monthlyTokens, dutyPct, peakTokPerMin, feed, second, precision, precisionBasis, sovereign } = ctx
+  const { model, e, mode, monthlyTokens, dutyPct, peakTokPerMin, feed, second, precision, precisionBasis, sovereign, url } = ctx
   const blob = new Blob([JSON.stringify({
     model: { id: model.id, label: model.label, params: model.params, licence: model.license },
     workload: { peakTokPerMin, dutyPct, monthlyTokens },
@@ -61,6 +40,7 @@ function downloadEstimate(ctx) {
     breakEven: { dutyPct: e.breakEvenDuty > 1 ? null : e.breakEvenDuty * 100, tokensPerDay: Number.isFinite(e.breakEvenTokensPerDay) ? e.breakEvenTokensPerDay : null, paybackMonths: e.paybackMonths },
     secondSource: second || null,
     pricesAsOf: feed?.asOf || null,
+    url: url || null,
     precision,
     precisionBasis,
     sovereignRequired: !!sovereign,
@@ -68,21 +48,10 @@ function downloadEstimate(ctx) {
   }, null, 2)], { type: 'application/json' })
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
-  a.download = `tokencalci-${model.id}.json`
+  a.download = `plimsoll-${model.id}.json`
   a.click()
   URL.revokeObjectURL(a.href)
 }
-
-const BASE = {
-  amortMonths: 36, kwhCost: 0.12, pue: 1.3, overheadPct: 15,
-  personnelMonthly: 3000, spacePerKwMonth: 150
-}
-// The landing model. This used to be deepseek-v3 — a 671B MoE needing >100 GPUs,
-// and the one model the paper flags as a known blind spot (over-predicted ~5x).
-// Opening on the pathological case made the tool's most extreme number its first
-// impression and hid the actual finding, which is that VRAM fit decides the answer
-// and the answer therefore differs enormously by model.
-const LANDING_MODEL = 'llama-70b'
 
 // Peak-to-average ratio presets. Peakiness and duty cycle are the same knob from
 // two ends (duty = 1/peakiness), so stating traffic shape in plain terms gives us
@@ -94,8 +63,16 @@ const SHAPES = [
 ]
 
 export default function Decide({ onNavigate, feed, gpuFeed, history, orInfo }) {
-  const [modelId, setModelId] = useState(LANDING_MODEL)
-  const [sovereign, setSovereign] = useState(false)
+  const [initialUrl] = useState(() =>
+    typeof window !== 'undefined' ? decodeEstimateSearch(window.location.search) : decodeEstimateSearch('')
+  )
+  const [modelId, setModelId] = useState(initialUrl.modelId)
+  const [sovereign, setSovereign] = useState(initialUrl.sovereign)
+  // Budget constraints. Shareable like every other input, so a estimate sent to a
+  // finance lead carries the constraints it was computed under.
+  const [capitalNow, setCapitalNow] = useState(initialUrl.capitalNow)
+  const [monthlyBudget, setMonthlyBudget] = useState(initialUrl.monthlyBudget)
+  const [horizonMonths, setHorizonMonths] = useState(initialUrl.horizonMonths)
   // In-page navigation for the CTAs. These used to call onNavigate() with view
   // names the router does not have ('hardware', 'sources', 'sovereign'), which
   // unmounted the page. The destinations are disclosures further down this same
@@ -109,23 +86,27 @@ export default function Decide({ onNavigate, feed, gpuFeed, history, orInfo }) {
   // profile — prefix reuse pinned at zero while the API side had a live cache slider,
   // and 1,024 tokens of context on a catalogue advertising 128K. That is the same
   // one-sided ledger the paper criticises, so the shape now drives the headline.
-  const [shapeId, setShapeId] = useState('chat')
+  const [shapeId, setShapeId] = useState(initialUrl.shapeId)
   const shape = WORKLOAD_SHAPES.find((w) => w.id === shapeId) || WORKLOAD_SHAPES[0]
-  const [inputMode, setInputMode] = useState('requests')
-  const [dailyRequests, setDailyRequests] = useState(200000)
-  const [avgIn, setAvgIn] = useState(2000)
-  const [avgOut, setAvgOut] = useState(500)
-  const [peakiness, setPeakiness] = useState(2.5)
-  const [rawPeak, setRawPeak] = useState(100000)
-  const [rawDuty, setRawDuty] = useState(30)
+  const [inputMode, setInputMode] = useState(initialUrl.inputMode)
+  const [dailyRequests, setDailyRequests] = useState(initialUrl.dailyRequests)
+  const [avgIn, setAvgIn] = useState(initialUrl.avgIn)
+  const [avgOut, setAvgOut] = useState(initialUrl.avgOut)
+  const [peakiness, setPeakiness] = useState(initialUrl.peakiness)
+  const [rawPeak, setRawPeak] = useState(initialUrl.rawPeak)
+  const [rawDuty, setRawDuty] = useState(initialUrl.rawDuty)
   // API-side levers every real team pulls, and no other calculator models.
-  const [cacheHitPct, setCacheHit] = useState(0)
-  const [batchPct, setBatch] = useState(0)
-  const [copied, setCopied] = useState(false)
+  const [cacheHitPct, setCacheHit] = useState(initialUrl.cacheHitPct)
+  const [batchPct, setBatch] = useState(initialUrl.batchPct)
+  const [copiedKind, setCopiedKind] = useState(null)
 
-  const copyEstimate = (ctx) => {
-    navigator.clipboard?.writeText(estimateSummary(ctx)).then(
-      () => { setCopied(true); setTimeout(() => setCopied(false), 1600) },
+  const copyEstimate = (ctx, kind = 'summary') => {
+    const text = kind === 'markdown' ? estimateMarkdown(ctx) : estimateSummary(ctx)
+    navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopiedKind(kind)
+        setTimeout(() => setCopiedKind((prev) => (prev === kind ? null : prev)), 1600)
+      },
       () => {}
     )
   }
@@ -139,7 +120,10 @@ export default function Decide({ onNavigate, feed, gpuFeed, history, orInfo }) {
     const mine = models.find((x) => x.id === modelId)?.price?.in
     if (!b?.medianIn || !mine) return null
     const ratio = Math.round((mine / b.medianIn) * 100) / 100
-    return { ...b, openrouterMedianIn: b.medianIn, ratio, agrees: ratio <= 1.5 && ratio >= 1 / 1.5 }
+    // `b` came out of this snapshot, so the snapshot's date is this block's date.
+    // Without it the badge below sat under the page's LiteLLM price stamp and
+    // inherited a date belonging to the other feed.
+    return { ...b, openrouterMedianIn: b.medianIn, ratio, agrees: ratio <= 1.5 && ratio >= 1 / 1.5, asOf: orInfo?.fetchedAt || null, stale: !!orInfo?.stale }
   }, [orInfo, modelId, models])
   // H100 stays the reference card here; live rental price when the feed reached us.
   const GPU = useMemo(() => pricedGpus(gpuFeed).find((g) => g.id === 'h100'), [gpuFeed])
@@ -151,33 +135,51 @@ export default function Decide({ onNavigate, feed, gpuFeed, history, orInfo }) {
   // in — and models engineered to fit one card were charged for twenty. It now
   // follows the model unless the user overrides it.
   const native = servingPrecisionFor(model, orInfo?.servingPrecision?.[model.id])
-  const [precisionOverride, setPrecisionOverride] = useState(null)
+  const [precisionOverride, setPrecisionOverride] = useState(initialUrl.precisionOverride)
   const PRECISION = precisionOverride || native.id
-  React.useEffect(() => { setPrecisionOverride(null) }, [modelId])
+  const prevModelIdRef = useRef(modelId)
+  useEffect(() => {
+    if (prevModelIdRef.current !== modelId) {
+      prevModelIdRef.current = modelId
+      setPrecisionOverride(null)
+    }
+  }, [modelId])
 
-  const derived = useMemo(
-    () => deriveWorkload({ dailyRequests, avgTokensIn: avgIn, avgTokensOut: avgOut, peakiness }),
-    [dailyRequests, avgIn, avgOut, peakiness]
-  )
-  const byRequests = inputMode === 'requests'
-  const peakTokPerMin = byRequests ? derived.peakTokPerMin : rawPeak
-  const dutyPct = byRequests ? derived.dutyPct : rawDuty
-  const outputShare = derived.outputShare
+  const estimateUrlState = useMemo(() => ({
+    modelId, shapeId, inputMode, dailyRequests, avgIn, avgOut,
+    peakiness, rawPeak, rawDuty, cacheHitPct, batchPct, sovereign, precisionOverride,
+    capitalNow, monthlyBudget, horizonMonths
+  }), [
+    modelId, shapeId, inputMode, dailyRequests, avgIn, avgOut,
+    peakiness, rawPeak, rawDuty, cacheHitPct, batchPct, sovereign, precisionOverride,
+    capitalNow, monthlyBudget, horizonMonths
+  ])
+  const didMountUrlSyncRef = useRef(false)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    if (!didMountUrlSyncRef.current) {
+      didMountUrlSyncRef.current = true
+      return
+    }
+    const qs = encodeEstimateSearch(estimateUrlState)
+    const next = window.location.pathname + qs + window.location.hash
+    const cur = window.location.pathname + window.location.search + window.location.hash
+    if (next !== cur) {
+      window.history.replaceState(null, '', next)
+    }
+  }, [estimateUrlState])
 
-  // Concurrency follows from arrival rate and residency; it is not a free knob.
-  const concurrency = deriveConcurrency({ peakTokPerMin, avgTokensIn: avgIn, avgTokensOut: avgOut })
-  const baseOpts = {
-    ...BASE, peakTokPerMin, dutyPct, outputShare, cacheHitPct, batchPct,
-    ctxTokens: shape.ctxTokens, concurrency, prefixReuse: shape.prefixReuse,
-    haFactor: sovereign ? 2 : 1
-  }
-  const deps = [model, GPU, PRECISION, peakTokPerMin, dutyPct, outputShare, cacheHitPct, batchPct, sovereign, shapeId, concurrency]
-
-  const eRent = useMemo(() => modelEconomics(model, GPU, PRECISION, { ...baseOpts, mode: 'rent' }), deps)
-  const eOwn = useMemo(() => modelEconomics(model, GPU, PRECISION, { ...baseOpts, mode: 'own' }), deps)
-  // Auto-pick the cheaper hardware basis (no toggle — the 3D graph shows both).
-  const mode = eOwn.selfHostMonthly < eRent.selfHostMonthly ? 'own' : 'rent'
-  const e = mode === 'own' ? eOwn : eRent
+  const calculation = useMemo(() => calculateEstimate({
+    model, gpu: GPU, precision: PRECISION, shape, inputMode, dailyRequests,
+    avgIn, avgOut, peakiness, rawPeak, rawDuty, cacheHitPct, batchPct, sovereign
+  }), [
+    model, GPU, PRECISION, shape, inputMode, dailyRequests, avgIn, avgOut,
+    peakiness, rawPeak, rawDuty, cacheHitPct, batchPct, sovereign
+  ])
+  const {
+    derived, peakTokPerMin, dutyPct, outputShare, concurrency, baseOpts,
+    mode, e, ratio, economicWinner, monthlyTokens, own, rent
+  } = calculation
 
   const decomp = useMemo(() => decomposeCost(e), [e])
 
@@ -200,29 +202,60 @@ export default function Decide({ onNavigate, feed, gpuFeed, history, orInfo }) {
     return terms.sort((x, y) => y.pct - x.pct)[0]
   }, [e])
 
-  const ratio = e.ratio
-  const economicWinner = e.winsSelfHost ? 'self' : 'api'
-  const monthlyTokens = peakTokPerMin * (dutyPct / 100) * 43200
+  // The multiple is quoted against the neocloud bill, and modelEconomics returns
+  // Infinity for it whenever that bill is zero — which is not bad input, because
+  // "what does idle cost?" is a question this page is meant to answer. It is only
+  // a bug when the sentence formats it: toFixed() on Infinity is the literal
+  // string, and the most-read line on the site read "about Infinity× the
+  // neocloud bill". A multiple that does not exist is a state to describe.
+  const hasRatio = isFinite(ratio)
+  const noTokensLine = `this workload serves no billable tokens, so the neocloud bill is ${money(e.apiMonthly)} and there is no multiple to quote`
 
   let verdict, cls, reason
   if (sovereign) {
     verdict = 'Self-host — it’s required'
     cls = 'v-sov'
-    reason = `Your data can’t leave your infrastructure, so a neocloud API is off the table. Expect to pay roughly ${ratio.toFixed(0)}× what the same model costs on a neocloud — that gap is the price of control.`
+    reason = hasRatio
+      ? `Your data can’t leave your infrastructure, so a neocloud API is off the table. Expect to pay roughly ${ratio.toFixed(0)}× what the same model costs on a neocloud — that gap is the price of control.`
+      : `Your data can’t leave your infrastructure, so a neocloud API is off the table. At ${compact(peakTokPerMin)}/min peak and ${dutyPct}% duty, ${noTokensLine} — but the fleet is still ${money(e.selfHostMonthly)}/mo, paid whether or not it serves anything.`
   } else if (economicWinner === 'api') {
     verdict = 'Use a neocloud API'
     cls = 'v-api'
-    reason = `At ${compact(peakTokPerMin)}/min peak and ${dutyPct}% duty, self-host (${mode === 'own' ? 'owned' : 'rented'} — the cheaper basis) would still cost about ${ratio.toFixed(1)}× the neocloud bill. Self-host is a fixed cost sized for peak; you’re idle ${100 - dutyPct}% of the time, so pay-per-token wins.`
+    reason = hasRatio
+      ? `At ${compact(peakTokPerMin)}/min peak and ${dutyPct}% duty, self-host (${mode === 'own' ? 'owned' : 'rented'} — the cheaper basis) would still cost about ${ratio.toFixed(1)}× the neocloud bill. Self-host is a fixed cost sized for peak; you’re idle ${100 - dutyPct}% of the time, so pay-per-token wins.`
+      : `At ${compact(peakTokPerMin)}/min peak and ${dutyPct}% duty, ${noTokensLine}. Self-host is a fixed cost sized for peak — ${money(e.selfHostMonthly)}/mo buys the fleet whether or not it serves anything — so pay-per-token wins by default.`
   } else {
     verdict = `Self-host it — ${mode === 'own' ? 'own' : 'rent'} the GPUs`
     cls = 'v-self'
     reason = `Your sustained load is high enough that self-host’s fixed cost (${mode === 'own' ? 'owned' : 'rented'} is cheaper here) beats pay-per-token — the neocloud bill would be about ${(1 / ratio).toFixed(1)}× your self-host cost. Break-even sits around ${(e.breakEvenDuty * 100).toFixed(0)}% duty.`
   }
 
+  const workloadSummary = inputMode === 'requests'
+    ? `${compact(dailyRequests)} req/day`
+    : `${compact(peakTokPerMin)} tok/min peak at ${dutyPct.toFixed(0)}% duty`
+
+  const estimateUrl = `${window.location.origin}${window.location.pathname}${encodeEstimateSearch(estimateUrlState)}`
+  const shareLinks = buildShareLinks({
+    estimateUrl,
+    model: model.label,
+    verdict: sovereign ? 'Self-host required by data residency' : economicWinner === 'self' ? 'Self-host wins' : 'Neocloud wins',
+    selfHostMonthly: money(e.selfHostMonthly),
+    apiMonthly: money(e.apiMonthly),
+    apiLabel: sovereign ? 'neocloud estimate (excluded)' : 'neocloud',
+    workload: workloadSummary,
+    asOf: feed?.asOf || 'unknown'
+  })
+
   return (
     <>
       <Thesis model={model} d={decomp} />
 
+      {/* inputMode and peakTokPerMin are what let the headline sentence describe the
+          mode it is actually in. Omit them and Answer's peak branch is unreachable
+          from the running app — inputMode arrives undefined, the requests phrasing
+          is taken, and a peak-mode page states a workload it is not costing. Both
+          come out of `calculation` above, the same values the verdict line is
+          computed from, so the sentence and the verdict cannot disagree. */}
       <Answer
         model={model} models={models} e={e} mode={mode}
         economicWinner={economicWinner} sovereign={sovereign}
@@ -230,6 +263,7 @@ export default function Decide({ onNavigate, feed, gpuFeed, history, orInfo }) {
         avgIn={avgIn} setAvgIn={setAvgIn} avgOut={avgOut} setAvgOut={setAvgOut}
         peakiness={peakiness} setPeakiness={setPeakiness}
         modelId={modelId} setModelId={setModelId}
+        inputMode={inputMode} peakTokPerMin={peakTokPerMin}
         dutyPct={dutyPct} monthlyTokens={monthlyTokens}
       />
 
@@ -294,7 +328,7 @@ export default function Decide({ onNavigate, feed, gpuFeed, history, orInfo }) {
             options={[{ id: 'requests', label: 'Requests & tokens' }, { id: 'peak', label: 'Peak & duty cycle' }]}
           />
 
-          {byRequests ? (
+          {inputMode === 'requests' ? (
             <>
               <Field label="Requests per day">
                 <input type="number" step="10000" min="0" value={dailyRequests}
@@ -528,22 +562,44 @@ export default function Decide({ onNavigate, feed, gpuFeed, history, orInfo }) {
           sub={`${money(sovereign ? e.selfHostPer1M : Math.min(e.selfHostPer1M, e.apiPer1M))}/1M · prices as of ${feed?.asOf || '—'}`}
           actions={
             <>
-              <button onClick={() => copyEstimate({ model, e, mode, monthlyTokens, dutyPct, peakTokPerMin, feed, precision: PRECISION, precisionBasis: native.label, sovereign })}>
-                {copied ? 'Copied' : 'Copy summary'}
+              <button onClick={() => copyEstimate({ model, e, mode, monthlyTokens, dutyPct, peakTokPerMin, feed, precision: PRECISION, precisionBasis: native.label, sovereign, url: estimateUrl, workload: workloadSummary }, 'summary')}>
+                {copiedKind === 'summary' ? 'Copied' : 'Copy summary'}
               </button>
-              <button onClick={() => downloadEstimate({ model, e, mode, monthlyTokens, dutyPct, peakTokPerMin, feed, second, precision: PRECISION, precisionBasis: native.label, sovereign })}>
+              <button onClick={() => copyEstimate({ model, e, mode, monthlyTokens, dutyPct, peakTokPerMin, feed, precision: PRECISION, precisionBasis: native.label, sovereign, url: estimateUrl, workload: workloadSummary }, 'markdown')}>
+                {copiedKind === 'markdown' ? 'Copied' : 'Copy as Markdown'}
+              </button>
+              <button onClick={() => downloadEstimate({ model, e, mode, monthlyTokens, dutyPct, peakTokPerMin, feed, second, precision: PRECISION, precisionBasis: native.label, sovereign, url: estimateUrl })}>
                 Download JSON
               </button>
+              <a href={shareLinks.x} target="_blank" rel="noopener noreferrer" aria-label="Share estimate on X (opens in a new tab)">
+                X
+              </a>
+              <a href={shareLinks.linkedin} target="_blank" rel="noopener noreferrer" aria-label="Share estimate on LinkedIn (opens in a new tab)">
+                LinkedIn
+              </a>
+              <a href={shareLinks.reddit} target="_blank" rel="noopener noreferrer" aria-label="Share estimate on Reddit (opens in a new tab)">
+                Reddit
+              </a>
+              <a href={shareLinks.hackerNews} target="_blank" rel="noopener noreferrer" aria-label="Share estimate on Hacker News (opens in a new tab)">
+                Hacker News
+              </a>
             </>
           }
         />
       </Rail>
       </Workspace>
 
-      {/* Everything that used to be its own tab, folded in as depth. A visitor
-          who wants the answer never sees these; a practitioner opens the one
-          they need without leaving the page. */}
-      <div className="folded">
+<div className="print-footer">
+  <span>
+    Estimate URL: <a href={estimateUrl}>{estimateUrl}</a>
+  </span>
+  <span>Prices as of {feed?.asOf || 'unknown'}</span>
+</div>
+
+{/* Everything that used to be its own tab, folded in as depth. A visitor
+    who wants the answer never sees these; a practitioner opens the one
+    they need without leaving the page. */}
+<div className="folded">
         <Disclosure
           id="advanced-assumptions"
           openSignal={revealed.hardware || 0}
@@ -747,6 +803,9 @@ function PriceProvenance({ model, e, cacheHitPct, batchPct, outputShare, second,
             </span>
             OpenRouter median <b>${second.openrouterMedianIn}</b>/1M in across {second.providers} provider
             {second.providers === 1 ? '' : 's'} — {second.ratio}× vs our LiteLLM figure.
+            {/* The snapshot's own date, not the page's price stamp: this line is a
+                weekly feed quoted beside a 6-hourly one. */}
+            {second.asOf && <em> OpenRouter side from the {second.asOf} snapshot{second.stale ? ', past its weekly refresh' : ''}.</em>}
             {second.agrees === false && <em> Treat this model’s cost as uncertain and check the provider you’d actually use.</em>}
           </div>
           {second.quantization?.mixed && (

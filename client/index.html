@@ -3,17 +3,59 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>tokencalci — what it really costs to serve open models</title>
+    <title>plimsoll — what it really costs to serve open models</title>
+    <!-- The load-line mark: a measurement datum, an operating threshold, and the
+         graduations that make it legible. Not a ship, not an anchor, and not the
+         traditional Plimsoll circle — an existing Plimsoll-branded business already
+         uses that exact visual. SVG first, because it is the source of truth and is
+         what modern browsers prefer; the PNGs are for Safari's touch icon and for
+         anything that cannot take an SVG. Regenerate with `node scripts/make-icons.mjs`. -->
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#142333" />
+
     <meta name="description" content="Open weights are not open inference. A calculator for what an open model costs to run yourself versus what a neocloud charges for the identical weights — with the gap decomposed into serving efficiency, facilities, people and idle capacity." />
 
-    <!-- GoatCounter. No cookies and no personal data, so no consent banner is owed.
-         Absolute https URL rather than protocol-relative: Vite resolves a leading //
-         as a local path and silently drops the tag from the build.
-         This only sees pages that run JavaScript — /paper.md, /canvas.md, /SKILL.md,
-         /figures/* and /api/* are forwarded server-side in server/analytics.js so they
-         land in the same dashboard. -->
-    <script data-goatcounter="https://brettleehari.goatcounter.com/count"
-            async src="https://gc.zgo.at/count.js"></script>
+    <!-- Link previews. Without these a shared estimate renders as a bare URL, which
+         made the shareable-link work in #43 and #44 largely invisible: people could
+         copy a link and it looked like nothing worth opening.
+
+         The description leads with the FINDING, not the product. "The same weights,
+         12 to 619 tokens/sec across 22 providers" is a result; "a calculator for LLM
+         costs" is furniture, and nobody clicks furniture.
+
+         og:image must be absolute — crawlers do not resolve relative paths — and
+         og.png is committed rather than generated on request, because a crawler
+         fetching a preview from a sleeping free-tier instance will time out and
+         cache the failure. Regenerate with: node scripts/make-og-card.mjs -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="plimsoll" />
+    <meta property="og:url" content="https://plimsoll.onrender.com" />
+    <meta property="og:title" content="What does it actually cost to serve an open model?" />
+    <meta property="og:description" content="The same weights are served between 12 and 619 tokens/sec across 22 providers — a 52× spread. Self-host vs neocloud, decomposed across ten layers, with every input graded by how much it can be trusted." />
+    <meta property="og:image" content="https://plimsoll.onrender.com/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="What does it actually cost to serve an open model? The same weights are served between 12 and 619 tokens per second across 22 providers — a 52-fold spread." />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="What does it actually cost to serve an open model?" />
+    <meta name="twitter:description" content="The same weights are served between 12 and 619 tokens/sec across 22 providers — a 52× spread. The deployment is the product, not the checkpoint." />
+    <meta name="twitter:image" content="https://plimsoll.onrender.com/og.png" />
+
+    <!-- The analytics tag goes here, and only when the build was told to put it
+         there. It used to sit inline, which meant every dist/ ever built fetched a
+         third-party counter on first paint with no way to stop it — including the
+         image this project tells air-gapped readers runs with no network at all.
+         scripts/goatcounter-tag.mjs fills this marker when GOATCOUNTER_ENABLE=1 is
+         set at build time, and leaves it empty otherwise. The counter's hostname is
+         deliberately not named here, and neither is the audit command: an HTML
+         comment is copied into dist/ verbatim, so either one would match the grep
+         docs/deployment.md asks an operator to run and report egress that is not
+         there. A comment that breaks the check it describes is worse than no
+         comment. -->
+    <!--goatcounter-->
   </head>
   <body>
     <div id="root"></div>
